@@ -1,6 +1,8 @@
+pragma Singleton
 import QtQuick
 
 QtObject {
+    id: tokens
     // Shared light/dark switch owned by window.py (`appearance` context property, not persisted).
     readonly property bool dark: typeof appearance === "undefined" || appearance === null ? true : appearance.dark
 
@@ -75,7 +77,6 @@ QtObject {
     readonly property color badgeNeedsWorkFill: "#ea2a1a10"
     readonly property color badgeBorder: "#6692aec4"
     readonly property color overlaySelection: "#ffc94d"
-    readonly property color overlayHalo: "#e0090e13"
 
     // Semantic workflow mode tokens
     readonly property color modeLive: dark ? "#36d399" : "#12875b"
@@ -117,4 +118,35 @@ QtObject {
     readonly property color dangerHover: dark ? "#c23542" : "#b52f3b"
     readonly property color dangerSoft: dark ? "#33181c" : "#fbe7e9"
     readonly property color dangerBorder: dark ? "#7a3038" : "#eaa0a7"
+
+    function modeStyle(key, toolbar = false) {
+        switch (key) {
+        case "replay":
+            return { text: "REPLAY", title: "Replay", subtitle: "Historical board",
+                     ink: modeReplay, dot: modeReplayDot, fill: modeReplaySoft, border: modeReplayBorder }
+        case "recovery":
+            return { text: "RECOVERY", title: "Recovery", subtitle: "Scoped unit recovery",
+                     ink: modeRecovery, dot: modeRecoveryDot, fill: modeRecoverySoft, border: modeRecoveryBorder }
+        case "recalibrate":
+            return { text: "RECALIBRATE", title: "Recalibrate", subtitle: "Board corner alignment",
+                     ink: modeRecalibrate, dot: modeRecalibrateDot, fill: modeRecalibrateSoft, border: modeRecalibrateBorder }
+        }
+        if (toolbar)
+            return { ink: accent, dot: accent, fill: bgSurface, border: tokens.border }
+        switch (key) {
+        case "table":
+            return { text: "TABLE SETUP", title: "Table setup", subtitle: "Frame the battlefield",
+                     ink: inkSecondary, dot: selection, fill: bgTrack, border: borderStrong }
+        case "terrain":
+            return { text: "TERRAIN", title: "Terrain", subtitle: "Terrain editor",
+                     ink: modeTerrain, dot: modeTerrainDot, fill: modeTerrainSoft, border: modeTerrainBorder }
+        case "register":
+            return { text: "REGISTER", title: "Unit registration", subtitle: "Build the starting board",
+                     ink: selection, dot: accentHover, fill: accentSoft, border: accentBorder }
+        default:
+            return { text: key === "debug" ? "DEBUG" : "LIVE", title: "Live",
+                     subtitle: key === "debug" ? "Paused snapshot" : "Match console",
+                     ink: modeLive, dot: modeLiveDot, fill: modeLiveSoft, border: modeLiveBorder }
+        }
+    }
 }

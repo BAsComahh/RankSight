@@ -20,15 +20,13 @@ def _positive(value):
     return seconds
 
 
-def validate_policy(auto_recovery_retry_delays=(), review_candidate_ttl=None, *, dormant_stop_propagation=False, tracker="edgetam"):
+def validate_policy(auto_recovery_retry_delays=(), review_candidate_ttl=None, *, dormant_stop_propagation=False):
     delays = auto_recovery_retry_delays
     if isinstance(delays, str):
         delays = delays.split(",")
     if not isinstance(delays, (tuple, list)) or len(delays) > 3 or delays == []:
         raise ValueError("Supply up to three incremental recovery delays")
     delays = tuple(map(_positive, delays))
-    if dormant_stop_propagation and tracker != "edgetam":
-        raise ValueError("--dormant-stop-propagation requires --tracker edgetam")
     if dormant_stop_propagation and not delays:
         raise ValueError("--dormant-stop-propagation requires --auto-recovery-retry-delays")
     if not all(map(isfinite, accumulate(delays))):
@@ -56,9 +54,9 @@ class Episode:
 
 
 class ExperimentalRecovery(AutomaticRecovery):
-    def __init__(self, session, auto_recovery_retry_delays=(), review_candidate_ttl=None, *, dormant_stop_propagation=False):
+    def __init__(self, session, delays, review_candidate_ttl, *, dormant_stop_propagation=False):
         super().__init__(session)
-        delays, self.ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl)
+        self.ttl = review_candidate_ttl
         self.offsets = tuple(accumulate(delays))
         self.policy = dict(retry_delays_seconds=list(delays), retry_offsets_seconds=list(self.offsets),
                            review_candidate_ttl_seconds=self.ttl, dormant_blocks_d05=bool(delays),
@@ -240,7 +238,25 @@ class ExperimentalRecovery(AutomaticRecovery):
         self._phase(uid, "queued", "Waiting for automatic search")
         self._event(uid, "attempt_queued", kind, token=episode.token)
 
-    def accepted_main(self, request):
+    def before_observation(self, request):
+        # Policy candidates only advance alongside accepted main observations.
+        pass
+
+    def after_main_observation(self, request):
+        self._accept_main_clock(request)
+        self.accept_propagation(request)
+
+    def dormant_unit_ids(self):
+        return {uid for uid, episode in self.episodes.items() if episode.dormant}
+
+    def schedule_complete(self):
+        # Only the scheduling pass for this observation may dispatch its search.
+        self.main_ready = False
+
+    def manual_commit_accepted(self, method):
+        self.observe(f"{method}_commit")
+
+    def _accept_main_clock(self, request):
         self.main_ready = False
         if request["kind"] != "propagate":
             return

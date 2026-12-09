@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -10,7 +11,6 @@ Rectangle {
     property bool showTraysPill: true
     property bool showLabelsPill: true
     property bool showTerrainPill: true
-    readonly property Theme theme: Theme {}
     readonly property bool anyOverlay: Boolean(uiState && uiState.anyOverlay)
     readonly property bool masksOn: Boolean(uiState && uiState.masks)
     readonly property bool traysOn: Boolean(uiState && uiState.trays)
@@ -19,16 +19,15 @@ Rectangle {
 
     implicitWidth: stripRow.implicitWidth + 6
     implicitHeight: 32
-    radius: theme.radiusMd
-    color: theme.bgTrack
-    border.color: theme.border
+    radius: Theme.radiusMd
+    color: Theme.bgTrack
+    border.color: Theme.border
 
     component LayerChip: Button {
         id: pill
         property bool checkedState: true
         property bool master: false
         property string tooltipText: ""
-        readonly property Theme t: root.theme
         implicitHeight: 26
         leftPadding: master ? 9 : 8
         rightPadding: master ? 9 : 8
@@ -36,30 +35,30 @@ Rectangle {
         ToolTip.text: tooltipText
         ToolTip.delay: 420
         background: Rectangle {
-            radius: pill.t.radiusSm
+            radius: Theme.radiusSm
             color: pill.checkedState
-                   ? (pill.hovered ? pill.t.bgHover : pill.t.bgElevated)
-                   : (pill.hovered ? pill.t.bgSubtle : "transparent")
+                   ? (pill.hovered ? Theme.bgHover : Theme.bgElevated)
+                   : (pill.hovered ? Theme.bgSubtle : "transparent")
             border.width: pill.checkedState ? 1 : 0
             border.color: pill.master
-                          ? (pill.checkedState ? pill.t.modeLiveBorder : "transparent")
-                          : (pill.checkedState ? pill.t.borderStrong : "transparent")
+                          ? (pill.checkedState ? Theme.modeLiveBorder : "transparent")
+                          : (pill.checkedState ? Theme.borderStrong : "transparent")
         }
         contentItem: RowLayout {
             spacing: 5
             Rectangle {
                 width: 6; height: 6; radius: 3
                 color: pill.checkedState
-                       ? (pill.master ? pill.t.modeLiveDot : pill.t.selection)
-                       : pill.t.borderStrong
+                       ? (pill.master ? Theme.modeLiveDot : Theme.selection)
+                       : Theme.borderStrong
                 opacity: pill.checkedState ? 1.0 : 0.65
             }
             Text {
                 text: pill.text
-                font.family: pill.t.fontBody
-                font.pixelSize: pill.t.textSm
+                font.family: Theme.fontBody
+                font.pixelSize: Theme.textSm
                 font.weight: pill.checkedState ? Font.DemiBold : Font.Normal
-                color: pill.checkedState ? pill.t.ink : pill.t.inkMuted
+                color: pill.checkedState ? Theme.ink : Theme.inkMuted
             }
         }
     }
@@ -82,7 +81,7 @@ Rectangle {
             width: 1
             height: 16
             anchors.verticalCenter: parent.verticalCenter
-            color: root.theme.border
+            color: Theme.border
         }
 
         LayerChip {

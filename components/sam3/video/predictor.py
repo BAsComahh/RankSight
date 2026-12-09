@@ -1,4 +1,4 @@
-"""Official Transformers SAM3 video model, using its streaming memory session."""
+"""Official Transformers SAM3 video model, for frame-local point prompting."""
 
 from copy import copy
 
@@ -69,10 +69,8 @@ class VideoPredictor:
         self.source_frame = None
         self._prepared_cache_key = None
 
-    def _select_frame(self, source_frame, *, advance=False):
+    def _select_frame(self, source_frame):
         if source_frame is None:
-            if advance:
-                self.index += 1
             return
         if self.source_frame is not None:
             if source_frame < self.source_frame:
@@ -208,33 +206,6 @@ class VideoPredictor:
             inference_session=self.session, frame_idx=self.index, obj_ids=object_id,
             input_points=[[[[x, y]]]], input_labels=[[[int(positive)]]],
             original_size=(height, width), clear_old_inputs=False,
-        )
-        return self._infer(frame)
-
-    def propagate(self, frame, *, source_frame=None):
-        if self.session is None or not self.session.obj_ids:
-            raise ValueError("Click an object before propagating")
-        self._select_frame(source_frame, advance=True)
-        try:
-            return self._infer(frame)
-        except Exception:
-            # A failed forward or postprocess can leave this frame in model memory.
-            self.reset()
-            raise
-
-    def initialize(self, frame, object_ids, masks, *, source_frame=None):
-        """Start a new coordinate-space session from masks using the official API."""
-        object_ids = list(object_ids)
-        masks = np.asarray(masks)
-        if (not object_ids or len(set(object_ids)) != len(object_ids)
-                or masks.dtype != np.bool_ or masks.shape != (len(object_ids), *frame.shape[:2])):
-            raise ValueError("Initial masks must be bool arrays matching the distinct object IDs and frame.")
-        self.reset()
-        self._session()
-        self._select_frame(source_frame)
-        self.processor.add_inputs_to_inference_session(
-            inference_session=self.session, frame_idx=0, obj_ids=list(object_ids),
-            input_masks=list(masks), original_size=frame.shape[:2],
         )
         return self._infer(frame)
 

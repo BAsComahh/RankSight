@@ -9,8 +9,22 @@ from components.homography import transform_points
 from .board import (
     SELECTION_BGR, SIDE_A_BGR, SIDE_B_BGR,
     badge_dict, draw_dashed_poly, draw_corner_brackets,
-    nearest_rect_points, place_badges, unit_badge_label, unit_list_side,
+    draw_badge_leader, place_badges, unit_badge_label, unit_list_side,
 )
+
+
+def _finite_corners(corners):
+    try:
+        arr = np.asarray(corners, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    return arr if arr.shape == (4, 2) and np.isfinite(arr).all() else None
+
+
+def replay_unit_corners(unit):
+    if unit.get("active", True) and unit.get("position_status") == "available":
+        return _finite_corners(unit.get("corners_mm"))
+    return None
 
 
 def _step_pose_corners_mm(event, scene, endpoint):
@@ -36,13 +50,7 @@ def _step_pose_corners_mm(event, scene, endpoint):
             corners = None
     if corners is None:
         corners = pose.get("corners_mm")
-    try:
-        arr = np.asarray(corners, dtype=float)
-    except (TypeError, ValueError):
-        return None
-    if arr.shape != (4, 2) or not np.isfinite(arr).all():
-        return None
-    return arr
+    return _finite_corners(corners)
 
 
 def _draw_rotation_cue(canvas, start_poly, end_poly, rot_deg, scale):
@@ -124,15 +132,9 @@ def _replay_board(state, replay, preview_size, *, trays=True, labels=True):
     draw_scale = max(1.0, height / 720.0)
     valid = []
     for unit_id, unit in scene["units"].items():
-        corners = unit.get("corners_mm")
-        try:
-            points = np.asarray(corners, dtype=float) if corners is not None else np.empty((0, 2))
-        except (TypeError, ValueError):
-            points = np.empty((0, 2))
-        if (unit.get("active", True) and unit.get("position_status") == "available"
-                and points.shape == (4, 2) and np.isfinite(points).all()):
-            unit_entry = state.units.units.get(unit_id, {})
-            side = state.units.types.get(unit_entry.get("type_id", ""), {}).get("list_id", "A")
+        points = replay_unit_corners(unit)
+        if points is not None:
+            side = unit_list_side(state, unit_id, missing="A")
             front_edge = unit.get("front_edge")
             valid.append((unit_id, side, front_edge, np.rint(points * scale).astype(np.int32)))
 
@@ -239,11 +241,7 @@ def _replay_board(state, replay, preview_size, *, trays=True, labels=True):
     for box, entry, dist in placed:
         _, unit_box, label, dot, border_bgr, idx, is_active = entry
         unit_id = valid[idx][0]
-        if dist > round(9 * draw_scale):
-            p_lbl, p_unit = nearest_rect_points(box, unit_box)
-            cv2.line(panel, p_lbl, p_unit, (26, 20, 12), max(3, round(3.0 * draw_scale)), cv2.LINE_AA)
-            cv2.line(panel, p_lbl, p_unit, border_bgr, max(1, round(1.5 * draw_scale)), cv2.LINE_AA)
-            cv2.circle(panel, p_unit, max(3, round(3.2 * draw_scale)), (247, 243, 237), -1, cv2.LINE_AA)
+        draw_badge_leader(panel, box, unit_box, dist, border_bgr, draw_scale, replay=True)
         badges.append(badge_dict(
             box, width, height, label, dot, border_bgr,
             kind="unit", unit_id=unit_id, active=is_active,

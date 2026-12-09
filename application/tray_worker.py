@@ -6,6 +6,15 @@ from time import perf_counter
 from components.boundary_detection.tray.batch import fit_registered_trays
 
 
+def build_tray_context(board, roster):
+    sizes = {}
+    for obj, uid in roster.bindings.items():
+        dimension = roster.types[roster.units[uid]["type_id"]].get("dimension", {})
+        if "width_mm" in dimension and "depth_mm" in dimension:
+            sizes[obj] = (dimension["width_mm"], dimension["depth_mm"])
+    return {"image_to_plane": board.image_to_plane, "sizes": sizes}
+
+
 def _genuine_baselines(trays):
     if not trays or not any(row.get("observation_kind") == "static_reuse" for row in trays.values()):
         return trays
@@ -21,13 +30,11 @@ def _genuine_baselines(trays):
     return result
 
 
-def update_trays(request, prediction, *, search, stability, previous=None):
+def update_trays(request, prediction, *, stability, previous=None):
     """Fit requested IDs and merge their results, shared by registration and Live."""
     prediction = {**prediction, "geometry_pending": False}
     context, kind = request["tray_context"], request["kind"]
     metadata = request["metadata"]
-    if kind == "facing":
-        prediction.pop("facing_results", None)
     if context is None:
         prediction.update(trays={}, tray_errors={}, tray_fit_stats={})
         return prediction
@@ -51,7 +58,7 @@ def update_trays(request, prediction, *, search, stability, previous=None):
             batch = {"object_ids": [prediction["object_ids"][i] for i in normal], "masks": prediction["masks"][normal]}
             baselines = {**old.get("trays", {}), **request.get("previous_trays", {})}
             normal_trays, normal_errors = fit_registered_trays(request["frame"], batch, context,
-                previous=_genuine_baselines(baselines) if search != "full" else None, reuse_stable=search == "adaptive",
+                previous=_genuine_baselines(baselines), reuse_stable=True,
                 stability=stability, source_frame=metadata["frame_index"], source_time=metadata.get("timestamp_seconds"),
                 attempts=attempts)
             old = {**old, "trays": normal_trays, "tray_errors": normal_errors}
@@ -65,7 +72,7 @@ def update_trays(request, prediction, *, search, stability, previous=None):
     trays, errors = {}, {}
     if not reused or target["object_ids"]:
         trays, errors = fit_registered_trays(request["frame"], target, context,
-            previous=_genuine_baselines(previous) if search != "full" else None, reuse_stable=search == "adaptive",
+            previous=_genuine_baselines(previous), reuse_stable=True,
             stability=stability, source_frame=metadata["frame_index"], source_time=metadata.get("timestamp_seconds"),
             attempts=attempts)
     if targets is not None:
@@ -99,8 +106,8 @@ def update_trays(request, prediction, *, search, stability, previous=None):
 
 class TrayWorker:
     """One running batch and one replaceable latest batch, committed by the owner."""
-    def __init__(self, search, stability, *, on_drop=None):
-        self.search, self.stability = search, stability
+    def __init__(self, stability, *, on_drop=None):
+        self.stability = stability
         self.on_drop = on_drop
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tray-fit")
         self.future = self.request = self.pending = self.awaiting = None
@@ -129,7 +136,7 @@ class TrayWorker:
         if self.pending is not None and self.on_drop is not None:
             self.on_drop(self.pending)
         self.pending = {**{key: request[key] for key in ("frame", "metadata", "raw_frame", "generation")},
-                        "kind": "facing", "prediction": dict(prediction),
+                        "kind": "live_trays", "prediction": dict(prediction),
                         "tray_context": deepcopy(request["tray_context"]), "tray_epoch": self.epoch,
                         "tracking": deepcopy(tracking), "static_reuse_epochs": dict(static_reuse_epochs or {}),
                         "static_wake_reasons": dict(static_wake_reasons or {}),
@@ -146,7 +153,7 @@ class TrayWorker:
 
     def _fit(self, request, previous):
         started = perf_counter()
-        prediction = update_trays(request, request["prediction"], search=self.search, stability=self.stability, previous=previous)
+        prediction = update_trays(request, request["prediction"], stability=self.stability, previous=previous)
         prediction["timings_seconds"] = {**prediction.get("timings_seconds", {}), "tray_fit": perf_counter() - started}
         return prediction
 

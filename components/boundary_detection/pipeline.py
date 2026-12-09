@@ -1,4 +1,4 @@
-"""LSD pipeline shared by exports, the viewer and table detection."""
+"""LSD pipeline for table boundary detection."""
 
 from pathlib import Path
 
@@ -13,16 +13,6 @@ from .merge import merge_collinear_segments, merge_eligible_mask
 from .lsd import detect_lsd_lines
 from .config import resolve_lengths
 from .scale import image_short_side
-from .visualization import draw_border_lines, draw_completion, draw_frame_connections, draw_lines
-
-
-STAGES = [("input", "0. Original"), ("preprocess", "1. Preprocessing"),
-          ("raw", "2. Raw LSD"), ("eligible", "3. Merge eligibility"),
-          ("merged", "4. Merge / fit"), ("length", "5. Length filter"),
-          ("axis", "6. Direction filter"), ("borders", "7. Longest side selection"),
-          ("closure", "8. Closure check"), ("completed", "9. Line completion")]
-
-
 def preprocess_image(image, args, switches):
     gray = load_image(image, mode="gray")
     blur_size = args.blur_size if switches["blur"] else 1
@@ -128,53 +118,3 @@ def compute_boundary(image, args, switches):
         "output_is_estimated": not frame["valid"] and completion["available"] and completion["estimated"],
     }
     return report
-
-
-def render_stages(image, args, report):
-    """Draw diagnostics from a computed report; never rerun detection or fitting."""
-    if image.ndim == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    switches = report["switches"]
-    raw = np.asarray(report["raw_lines"], dtype=float).reshape(-1, 4)
-    eligible = np.zeros(len(raw), dtype=bool)
-    eligible[report["merge_eligible_indices"]] = True
-    fits = np.asarray([g["line"] for g in report["merged_groups"]], dtype=float).reshape(-1, 4)
-    length = np.asarray([r["line"] for r in report["after_length"]], dtype=float).reshape(-1, 4)
-    lines = np.asarray([r["line"] for r in report["after_direction"]], dtype=float).reshape(-1, 4)
-    selected, frame, completion = report["final_sides"], report["final_frame"], report["frame_completion"]
-    borders = draw_border_lines(image, selected) if switches["border_selection"] else draw_lines(image, lines, (30, 210, 30))
-    connected, closed = draw_frame_connections(image, selected, frame)
-    closure = closed if frame["valid"] else connected if switches["border_selection"] else borders
-    images = {
-        "input": image,
-        "preprocess": cv2.cvtColor(preprocess_image(image, args, switches), cv2.COLOR_GRAY2BGR),
-        "raw": draw_lines(image, raw, (0, 150, 255), 1),
-        "eligible": draw_lines(draw_lines(image, raw[~eligible], (0, 150, 255), 1), raw[eligible], (30, 210, 30), 2),
-        "merged": draw_lines(draw_lines(image, raw, (130, 130, 130), 1), fits, (255, 230, 0), 3),
-        "length": draw_lines(image, length, (30, 210, 30)),
-        "axis": draw_lines(image, lines, (30, 210, 30)),
-        "borders": borders, "closure": closure,
-        "completed": draw_completion(image, completion) if completion["available"] else closure,
-    }
-    return {key: {"image": images[key], **metadata} for key, metadata in report["stages"].items()}
-
-
-def render_result(image, report):
-    """Draw only the final boundary for a normal tool invocation."""
-    if image.ndim == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    frame, completion = report["final_frame"], report["frame_completion"]
-    if frame["valid"]:
-        return draw_frame_connections(image, report["final_sides"], frame)[1]
-    if completion["available"]:
-        return draw_completion(image, completion)
-    if report["switches"]["border_selection"]:
-        return draw_frame_connections(image, report["final_sides"], frame)[0]
-    lines = np.asarray([r["line"] for r in report["after_direction"]], dtype=float).reshape(-1, 4)
-    return draw_lines(image, lines, (30, 210, 30))
-
-
-def compute_stages(image, args, switches):
-    """Compatibility entry point for the interactive viewer and stage exports."""
-    report = compute_boundary(image, args, switches)
-    return render_stages(image, args, report), report

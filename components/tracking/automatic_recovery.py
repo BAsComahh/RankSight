@@ -14,20 +14,6 @@ from .recovery import candidate_overlap_diagnostics, evaluate_candidate_overlap,
 from .status import within_area_bounds
 
 
-def decide_matches(unit_ids, references, candidates, masks, occupied, *, similarity, margin,
-                   normal_masks=None, overlap_limit=0.0, reference_seed_areas=None, area_scale_bounds=None,
-                   reference_seed_area_provenance=None):
-    """Conservative gating; never force a one-to-one assignment or steal occupied pixels."""
-    overlap_limit = validate_overlap_limit(overlap_limit)
-    rows, overlap_stats, effective_occupied = _rank_matches(
-        unit_ids, references, candidates, masks, occupied, similarity, margin, normal_masks, overlap_limit,
-    )
-    _attach_overlap_diagnostics(rows, masks, effective_occupied, overlap_stats, overlap_limit)
-    for row in rows:
-        _check_top_area(row, masks, reference_seed_areas, area_scale_bounds, reference_seed_area_provenance)
-    return rows
-
-
 def _check_top_area(row, masks, areas, bounds, provenance):
     low, high = bounds or (config.AUTO_RECOVERY_MIN_AREA_RATIO, config.AUTO_RECOVERY_MAX_AREA_RATIO)
     index = row["candidate_id"]
@@ -42,28 +28,6 @@ def _check_top_area(row, masks, areas, bounds, provenance):
     if rejected:
         row.update(automatic=False, reason="Reference scale unavailable" if seed is None else
                    "Candidate area outside scale bounds")
-
-
-def _same_rectified_grid(saved, current, frame_size):
-    """Certify a native cutout area only for the actual search raster."""
-    try:
-        for grid in (saved, current):
-            if grid["coordinate_space"] != "rectified_table_pixels":
-                return False
-            for key in ("image_size", "source_image_size"):
-                size = np.asarray(grid[key])
-                if size.shape != (2,) or size.dtype.kind not in "iu" or (size <= 0).any():
-                    return False
-            if not np.array_equal(grid["image_size"], frame_size):
-                return False
-        if not np.array_equal(saved["source_image_size"], current["source_image_size"]):
-            return False
-        original, observed = (np.asarray(grid["homography"]["matrix"]) for grid in (saved, current))
-        return (original.shape == (3, 3) and original.dtype.kind in "iuf" and observed.dtype.kind in "iuf"
-                and np.array_equal(original, observed) and np.isfinite(original).all()
-                and np.linalg.matrix_rank(original.astype(float)) == 3)
-    except (KeyError, IndexError, TypeError, ValueError, OverflowError, np.linalg.LinAlgError):
-        return False
 
 
 def _rank_matches(unit_ids, references, candidates, masks, occupied, similarity, margin, normal_masks, overlap_limit):
@@ -234,20 +198,13 @@ class AutomaticRecoveryEngine:
 
     def search(self, frame, folder, targets, occupied, *, prompt, detection_threshold, similarity, margin, cancelled,
                alignment_targets=(), normal_masks=None, overlap_limit=0.0, reference_seed_areas=None,
-               area_scale_bounds=None, reference_seed_area_provenance=None, current_registration_grid=None):
+               area_scale_bounds=None, reference_seed_area_provenance=None):
         overlap_limit = validate_overlap_limit(overlap_limit)
         if self.load_error is not None:
             raise ValueError(f"Automatic recovery models unavailable: {self.load_error}")
         if cancelled.is_set():
             raise ValueError("Automatic search cancelled")
         root, images, samples, _ = load_references(folder, image_cache=self._images)
-        if current_registration_grid is not None:
-            # Registration cutout alpha is the cropped original mask at its native resolution.
-            reference_seed_areas = {sample["unit_id"]: int(np.count_nonzero(image.getchannel("A")))
-                                    for sample, image in zip(samples, images)
-                                    if _same_rectified_grid(sample.get("source"), current_registration_grid,
-                                                            frame.shape[1::-1])}
-            reference_seed_area_provenance = "registration_mask_identical_grid"
         available = {sample["unit_id"]: ((root, sample["unit_id"], sample["cutout_sha256"]), image)
                      for sample, image in zip(samples, images)}
         ids = [target["unit_id"] for target in targets]

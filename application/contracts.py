@@ -1,5 +1,5 @@
 """Published match data: detached metadata, shared read-only image storage."""
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import wraps
 from types import MappingProxyType
 from collections.abc import Mapping
@@ -20,6 +20,10 @@ def freeze(value):
     if isinstance(value, set):
         return frozenset(value)
     return value
+
+
+def freeze_fields(owner, snapshot_type):
+    return snapshot_type(**{field.name: freeze(getattr(owner, field.name)) for field in fields(snapshot_type)})
 
 
 @dataclass(frozen=True)
@@ -82,11 +86,14 @@ class RosterSnapshot:
     counters: object
     payload: object
     source: object
-    next_ids: object
     registration_entries: tuple = ()
 
-    def next_unit_id(self, type_id):
-        return self.next_ids[type_id]
+    @classmethod
+    def from_roster(cls, roster, *, catalog=None):
+        types, payload = (freeze(roster.types), freeze(roster.payload)) if catalog is None else catalog
+        return cls(types=types, payload=payload, source=roster.source, units=freeze(roster.units),
+                   bindings=freeze(roster.bindings), counters=freeze(roster.counters),
+                   registration_entries=roster.registration_entries)
 
 
 @dataclass(frozen=True)
@@ -141,18 +148,13 @@ class MatchSnapshot:
     rules: RulesSnapshot
     tracking: object
     reference_folder: object
-    fps: float
-    end_index: int
     playing: bool
     pending_play: bool
-    closed: bool
     registration_locked: bool
     startup_ready: bool
     model_failed: bool
-    model_loaded: bool
     tracker_name: str
     tracker_initialized: bool
-    facing_error: str | None
     load_progress: object
     inference_fps: float | None
     history_warning: str | None

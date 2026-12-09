@@ -108,7 +108,7 @@ class GameData:
         if pending:
             previous = self.current.prediction or {}
             prediction = {**prediction, **{key: previous[key] for key in
-                ("trays", "tray_errors", "facing_results", "geometry_metadata", "tray_fit_stats") if key in previous}}
+                ("trays", "tray_errors", "geometry_metadata", "tray_fit_stats") if key in previous}}
             prev_tray_fit = (previous.get("timings_seconds") or {}).get("tray_fit")
             timings = dict(prediction.get("timings_seconds") or {})
             if prev_tray_fit is not None and "tray_fit" not in timings:
@@ -131,10 +131,6 @@ class GameData:
         self.current.prediction = prediction
         self.current.prediction_frame = frame
         self.current.prediction_metadata = metadata
-        if not pending:
-            self.rules.observe(prediction, metadata["frame_index"], source_to_plane=self.board.source_to_plane,
-                               calibration_version=metadata.get("calibration_version"),
-                               bindings=self.units.bindings if self.units is not None else None)
         return True
 
     def accept_geometry(self, prediction, frame, metadata):
@@ -152,15 +148,13 @@ class GameData:
                     frame_index=metadata["frame_index"], timestamp_seconds=metadata["timestamp_seconds"],
                     calibration_version=metadata.get("calibration_version"))
         prediction = {**prediction, "geometry_metadata": deepcopy(metadata), "geometry_pending": False}
-        self.rules.observe(prediction, metadata["frame_index"], source_to_plane=self.board.source_to_plane,
-                           calibration_version=metadata.get("calibration_version"), bindings=self.units.bindings)
         current = self.current
         timings = dict(current.prediction.get("timings_seconds") or {})
         batch_timings = prediction.get("timings_seconds") or {}
         if "tray_fit" in batch_timings:
             timings["tray_fit"] = batch_timings["tray_fit"]
         current.prediction = {**current.prediction, **{key: prediction[key] for key in
-            ("trays", "tray_errors", "facing_results", "geometry_metadata", "tray_fit_stats") if key in prediction},
+            ("trays", "tray_errors", "geometry_metadata", "tray_fit_stats") if key in prediction},
             **({"timings_seconds": timings} if timings else {})}
         current.geometry_frame = frame
         current.geometry_revision += 1
@@ -300,8 +294,8 @@ class GameData:
                 "recovery_update_error": state.recovery_update_error if state else None,
                 **({"manual_recovery_required": True} if state and state.manual_recovery_required else {}),
                 "active": state.active if state else not (profile.get("routed") or profile.get("removed")),
-                "state": {"engaged": deepcopy(profile.get("engaged")),
-                          "wavering": deepcopy(profile.get("wavering")),
+                "state": {"engaged": profile.get("engaged"),
+                          "wavering": profile.get("wavering"),
                           "facing": deepcopy(self.rules.fronts.get(object_id))},
             }
             if tray is not None and tray.get("observation_kind") == "static_reuse":

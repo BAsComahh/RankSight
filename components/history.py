@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 from time import monotonic
 
+from components.file_io import compact_json
 from components.replay_frames import event_frame_key, save_replay_frame
 
 
@@ -20,16 +21,6 @@ def _step_frame_keys(entry):
     keys.update(key for event in entry.get("motion_events", []) if event["status"] == "completed"
                 if (key := event_frame_key(event)) is not None)
     return keys
-
-
-def _json(value):
-    def convert(item):
-        if isinstance(item, Path):
-            return str(item)
-        if hasattr(item, "tolist"):
-            return item.tolist()
-        raise TypeError(f"Unsupported history value: {type(item).__name__}")
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, default=convert)
 
 
 class HistoryStore:
@@ -189,15 +180,15 @@ class HistoryStore:
         try:
             with connection:
                 connection.executemany("INSERT INTO metadata VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
-                                       [(key, _json(value)) for key, value in self.metadata.items()])
+                                       [(key, compact_json(value)) for key, value in self.metadata.items()])
                 connection.executemany("INSERT INTO calibrations VALUES (?, ?) ON CONFLICT(version) DO NOTHING",
-                                       [(version, _json(value)) for version, value in calibrations.items()])
+                                       [(version, compact_json(value)) for version, value in calibrations.items()])
                 for entry in entries:
                     header = {key: value for key, value in entry.items() if key not in ("units", "motion_events")}
                     connection.execute("INSERT INTO observations VALUES (?, ?, ?, ?) ON CONFLICT(sequence) DO NOTHING",
-                                       (entry["sequence"], entry["timestamp_seconds"], entry["calibration_version"], _json(header)))
+                                       (entry["sequence"], entry["timestamp_seconds"], entry["calibration_version"], compact_json(header)))
                     connection.executemany("INSERT INTO unit_history VALUES (?, ?, ?, ?) ON CONFLICT(unit_id, sequence) DO NOTHING",
-                        [(unit_id, entry["sequence"], entry["timestamp_seconds"], _json(unit))
+                        [(unit_id, entry["sequence"], entry["timestamp_seconds"], compact_json(unit))
                          for unit_id, unit in entry["units"].items()])
                     connection.executemany("""INSERT INTO motion_events VALUES (?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(event_id) DO UPDATE SET end_seconds=excluded.end_seconds,
@@ -205,7 +196,7 @@ class HistoryStore:
                         WHERE excluded.updated_sequence >= motion_events.updated_sequence""",
                         [(event["event_id"], event["unit_id"], event["kind"], event["start"]["timestamp_seconds"],
                           event.get("settled_since_seconds", event["end"]["timestamp_seconds"]),
-                          event["updated_sequence"], _json(event))
+                          event["updated_sequence"], compact_json(event))
                          for event in entry.get("motion_events", [])])
         except sqlite3.Error:
             self._close_writer()
@@ -222,6 +213,16 @@ def _reader(path):
     return connection
 
 
+def _validate_unit_history_bounds(unit_id, start, end):
+    if not isinstance(unit_id, str) or not unit_id.strip():
+        raise ValueError("unit_id must be a non-empty string")
+    for value in (start, end):
+        if value is not None and (isinstance(value, bool) or not isfinite(value) or value < 0):
+            raise ValueError("History time bounds must be finite non-negative seconds")
+    if start is not None and end is not None and start > end:
+        raise ValueError("History start must not exceed end")
+
+
 def read_unit_history(path, unit_id, *, start=None, end=None):
     """Read this instance by inclusive acceptance/edit clip-source seconds.
 
@@ -230,13 +231,7 @@ def read_unit_history(path, unit_id, *, start=None, end=None):
     Geometry's observation_timestamp_seconds can be earlier than the record time.
     Reads see committed records only and never create a missing database.
     """
-    if not isinstance(unit_id, str) or not unit_id.strip():
-        raise ValueError("unit_id must be a non-empty string")
-    for value in (start, end):
-        if value is not None and (isinstance(value, bool) or not isfinite(value) or value < 0):
-            raise ValueError("History time bounds must be finite non-negative seconds")
-    if start is not None and end is not None and start > end:
-        raise ValueError("History start must not exceed end")
+    _validate_unit_history_bounds(unit_id, start, end)
     clauses, values = ["u.unit_id = ?"], [unit_id]
     for bound, operator in ((start, ">="), (end, "<=")):
         if bound is not None:
@@ -265,13 +260,7 @@ def read_motion_events(path, unit_id, *, start=None, end=None):
     poses, not acceptance/edit times. Ongoing and interrupted records are
     returned with explicit status; they are not completed moves. v1 has none.
     """
-    if not isinstance(unit_id, str) or not unit_id.strip():
-        raise ValueError("unit_id must be a non-empty string")
-    for value in (start, end):
-        if value is not None and (isinstance(value, bool) or not isfinite(value) or value < 0):
-            raise ValueError("History time bounds must be finite non-negative seconds")
-    if start is not None and end is not None and start > end:
-        raise ValueError("History start must not exceed end")
+    _validate_unit_history_bounds(unit_id, start, end)
     clauses, values = ["unit_id = ?"], [unit_id]
     for bound, column, operator in ((start, "end_seconds", ">="), (end, "start_seconds", "<=")):
         if bound is not None:

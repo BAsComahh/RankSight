@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -7,17 +8,16 @@ Button {
     property bool primary: false
     property string variant: primary ? "primary" : "default"
     property bool active: false
-    property real cornerRadius: theme.radiusMd
+    property real cornerRadius: Theme.radiusMd
     property string shortcut: ""
     property string tooltipText: ""
     property string iconKind: ""
-    readonly property Theme theme: Theme {}
     readonly property color labelColor: {
-        if (control.variant === "primary") return control.theme.inkOnAccent
+        if (control.variant === "primary") return Theme.inkOnAccent
         if (control.variant === "danger") return "#ffffff"
-        if (control.variant === "dangerSubtle") return control.theme.modeRecovery
-        if (control.active) return control.theme.selection
-        return control.theme.ink
+        if (control.variant === "dangerSubtle") return Theme.modeRecovery
+        if (control.active) return Theme.selection
+        return Theme.ink
     }
 
     implicitHeight: 34
@@ -34,34 +34,34 @@ Button {
         radius: control.cornerRadius
         color: {
             if (control.variant === "primary") {
-                return control.hovered ? control.theme.accentHover : control.theme.accent
+                return control.hovered ? Theme.accentHover : Theme.accent
             }
             if (control.variant === "danger") {
-                return control.hovered ? control.theme.dangerHover : control.theme.danger
+                return control.hovered ? Theme.dangerHover : Theme.danger
             }
             if (control.variant === "dangerSubtle") {
-                return control.hovered ? control.theme.dangerSoft : control.theme.bgSubtle
+                return control.hovered ? Theme.dangerSoft : Theme.bgSubtle
             }
             if (control.variant === "subtle") {
-                if (control.active) return control.theme.accentSoft
-                return control.hovered ? control.theme.bgHover : control.theme.bgSubtle
+                if (control.active) return Theme.accentSoft
+                return control.hovered ? Theme.bgHover : Theme.bgSubtle
             }
             if (control.variant === "ghost") {
-                if (control.active) return control.theme.accentSoft
-                return control.hovered ? control.theme.bgElevated : "transparent"
+                if (control.active) return Theme.accentSoft
+                return control.hovered ? Theme.bgElevated : "transparent"
             }
-            if (control.active) return control.theme.accentSoft
-            return control.hovered ? control.theme.bgElevated : control.theme.bgSubtle
+            if (control.active) return Theme.accentSoft
+            return control.hovered ? Theme.bgElevated : Theme.bgSubtle
         }
         border.width: control.visualFocus ? 2 : 1
         border.color: {
-            if (control.visualFocus) return control.theme.selection
-            if (control.variant === "primary") return control.hovered ? control.theme.accentHover : control.theme.accentBorder
-            if (control.variant === "danger") return control.theme.dangerHover
-            if (control.variant === "dangerSubtle") return control.hovered ? control.theme.danger : control.theme.dangerBorder
+            if (control.visualFocus) return Theme.selection
+            if (control.variant === "primary") return control.hovered ? Theme.accentHover : Theme.accentBorder
+            if (control.variant === "danger") return Theme.dangerHover
+            if (control.variant === "dangerSubtle") return control.hovered ? Theme.danger : Theme.dangerBorder
             if (control.variant === "ghost" && !control.active && !control.hovered) return "transparent"
-            if (control.active) return control.theme.accentBorder
-            return control.hovered ? control.theme.borderStrong : control.theme.border
+            if (control.active) return Theme.accentBorder
+            return control.hovered ? Theme.borderStrong : Theme.border
         }
         opacity: control.enabled ? 1 : 0.42
     }
@@ -121,8 +121,8 @@ Button {
         Text {
             visible: control.text.length > 0
             text: control.text
-            font.family: control.theme.fontBody
-            font.pixelSize: control.theme.textSm
+            font.family: Theme.fontBody
+            font.pixelSize: Theme.textSm
             font.weight: (control.variant === "primary" || control.variant === "danger" || control.active)
                          ? Font.DemiBold : Font.Medium
             color: control.labelColor
@@ -136,20 +136,20 @@ Button {
             visible: control.shortcut.length > 0
             implicitWidth: keyLabel.implicitWidth + 10
             implicitHeight: 18
-            radius: control.theme.radiusXs
+            radius: Theme.radiusXs
             color: control.variant === "primary" ? "#26000000"
-                   : control.variant === "danger" ? "#28000000" : control.theme.keycapBg
+                   : control.variant === "danger" ? "#28000000" : Theme.keycapBg
             border.color: control.variant === "primary" ? "#40000000"
-                          : control.variant === "danger" ? "#40ffffff" : control.theme.keycapBorder
+                          : control.variant === "danger" ? "#40ffffff" : Theme.keycapBorder
             opacity: control.enabled ? 1 : 0.42
             Text {
                 id: keyLabel
                 anchors.centerIn: parent
                 text: control.shortcut
-                font.family: control.theme.fontMono
-                font.pixelSize: control.theme.textXs
-                color: control.variant === "primary" ? control.theme.inkOnAccent
-                       : control.variant === "danger" ? "#ffffff" : control.theme.inkMuted
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.textXs
+                color: control.variant === "primary" ? Theme.inkOnAccent
+                       : control.variant === "danger" ? "#ffffff" : Theme.inkMuted
             }
         }
     }

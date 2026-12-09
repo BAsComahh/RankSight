@@ -25,6 +25,8 @@ from components.tracking.edgetam import _MODEL_ID, _REVISION
 from components.tracking.edgetam_checkpoint import TRANSFORMERS_VERSION, capture_tracker, restore_tracker
 from components.tracking.recovery import RecoveryCandidate
 
+from .offline import MANIFEST, read_packed_sample, unpack_sample_masks
+
 FORMAT = 1
 _INDEX = "checkpoint.json"
 _DATA = "state.pickle"
@@ -35,8 +37,7 @@ _GAME = ("board", "units", "rules", "current", "history", "calibrations", "track
          "reference_folder", "global_history", "motion_recorder", "_history_sequence", "_history_latest_time")
 _SESSION = ("start", "registration_start_frame", "initial_frame", "prediction_raw_frame",
             "generation", "tray_versions", "_geometry_visible", "last_submitted_frame", "note")
-_WORKER = ("facing_references", "facing_states", "facing_fronts", "facing_excluded",
-           "tray_context", "last_diagnostics", "prompts")
+_WORKER = ("tray_context", "last_diagnostics", "prompts")
 _POLICY = ("episodes", "_b08_failure_times", "sequences", "last_main", "_seq", "events")
 _CANDIDATE = ("prediction", "seed_frame", "seed_point", "seed_prompt_added",
               "requires_continuity", "owner_releases")
@@ -142,7 +143,6 @@ def runtime_guard(session):
                                                   "Pillow", "timm", "scipy", "safetensors", "huggingface-hub")}
     if libraries["transformers"] != TRANSFORMERS_VERSION:
         raise ValueError(f"Offline EdgeTAM checkpoints require Transformers {TRANSFORMERS_VERSION}")
-    facing = worker.facing
     engine = worker.automatic
     local = {}
     guard = {
@@ -155,11 +155,6 @@ def runtime_guard(session):
             "segmenter": _model(engine.segmenter, local), "extractor": _model(engine.extractor, local),
             "loaded": engine.load_error is None,
         },
-        "facing": None if facing is None or facing.model is None else
-            _stable_hash(_inventory(facing.cache, (
-                *(path for path in _tree(facing.cache / "source") if path.suffix == ".py"),
-                *(_tree(facing.cache / "models")),
-            ))),
         "policy": session.automatic_recovery.policy, "overlap": float(session.auto_recovery_overlap),
         "gate": worker.memory_gate_mode, "tray_search": worker.tray_search,
         "disappearance_seconds": session.disappearance_seconds, "inference_fps": session.inference_fps,
@@ -465,8 +460,6 @@ def restore(session, root, meta, guard):
 
 # Acceptance reads only portable offline output. It never deserializes checkpoint state.
 def _result(path):
-    from .offline import MANIFEST
-
     root = Path(path).resolve()
     manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
     history = (root / manifest["history"]).resolve()
@@ -500,13 +493,12 @@ def _sample_index(manifest):
 
 
 def _read_sample(root, index, frame):
-    with np.load(root / "samples" / f"{index[frame]:06d}.npz", allow_pickle=False) as sample:
-        row, bits = json.loads(sample["row"].tobytes()), sample["bits"]
+    row, bits = read_packed_sample(root / "samples" / f"{index[frame]:06d}.npz")
     ids, shape = row["ids"], tuple(row["shape"])
     if (not ids or len(ids) != len(set(ids)) or row["metadata"]["frame_index"] != frame
             or len(shape) != 3 or shape[0] != len(ids) or any(type(size) is not int or size <= 0 for size in shape)
             or bits.dtype != np.uint8 or bits.shape != ((int(np.prod(shape)) + 7) // 8,)
-            or not np.unpackbits(bits, count=int(np.prod(shape))).any()):
+            or not unpack_sample_masks(bits, shape).any()):
         raise ValueError(f"Missing, empty, or invalid masks at absolute frame {frame} in {root}")
     return _logical(row), bits
 

@@ -1,4 +1,4 @@
-"""Optional video trackers initialized from the same registered instance masks."""
+"""EdgeTAM video tracking initialized from the same registered instance masks."""
 
 from pathlib import Path
 import sys
@@ -10,20 +10,11 @@ def enable_tracking_dependencies():
         sys.path.insert(0, str(dependencies))
 
 
-def create_tracker(name, *, model_id=None, device=None, cache_dir=None):
-    cache = Path(cache_dir) if cache_dir is not None else Path(__file__).resolve().parents[2] / "outputs/model_cache"
-    if name == "sam3":
-        if model_id is not None:
-            raise ValueError("Use --segmentor for SAM3; --tracker-model is for Cutie or EdgeTAM")
-        return None
-    # Expose optional packages before SAM3 imports Transformers and caches their availability.
+def create_tracker(name="edgetam", *, model_id=None, device=None, cache_dir=None):
+    if name != "edgetam":
+        raise ValueError("tracker must be edgetam")
     enable_tracking_dependencies()
-    if name == "cutie":
-        from .cutie import CutieTracker
+    from .edgetam import EdgeTamTracker
 
-        return CutieTracker(model_id, device, cache / "cutie")
-    if name == "edgetam":
-        from .edgetam import EdgeTamTracker
-
-        return EdgeTamTracker(model_id, device, cache)
-    raise ValueError("tracker must be sam3, cutie or edgetam")
+    cache = Path(cache_dir) if cache_dir is not None else Path(__file__).resolve().parents[2] / "outputs/model_cache"
+    return EdgeTamTracker(model_id, device, cache)

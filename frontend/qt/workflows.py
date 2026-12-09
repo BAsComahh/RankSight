@@ -3,20 +3,20 @@ import math
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from frontend.presentation import can_recover_unit
 
 from components.homography import transform_points
 from components.homography.geometry import order_corners
-from .board import draw_terrain_prompt, ui_font, unit_list_side
+from .board import clamped_rectangle, draw_numbered_vertices, draw_terrain_prompt, unit_list_side
 from .profile_form import catalog_rows
-from .replay_view import ReplayView, step_summary_text
+from .replay_view import ReplayView, replay_unit_corners, step_summary_text
 from .terrain_view import terrain_row
 
 
 class Workflows(QObject):
     changed = Signal()
+    formChanged = Signal()
     recoveryRowsChanged = Signal()
     replayStepsChanged = Signal()
     terrainRowsChanged = Signal()
@@ -44,27 +44,22 @@ class Workflows(QObject):
         self._terrain_card_anchor = (0.35, 0.5)
         self._reference = None
         self._fields = []
-        self._form_kind = self._unit_id = ""
+        self._unit_id = ""
         self._profile_open = False
         self._form_error = ""
         self._debug_note = ""
         self._data = dict(
-            kind="live", rows=[], note="", busy=False, review=False,
+            kind="live", note="", busy=False, review=False,
             reviewUnitId="", targetUnitId="", hasCandidate=False, canConfirmTarget=False,
             tool="Points", quadVertices=[],
             candidateGeneration=0, candidateTime="—", pointCount=0,
             terrainTool="Polygon", canUseTerrainSam=False, canFinishTerrain=False,
             terrainPromptCount=0, terrainSamHint="", terrainNote="",
             step=0, steps=0, calibrationPending=False,
-            profileOpen=False, profileUnitId="",
+            profileOpen=False,
             selectedTerrainId="", terrainInfoOpen=False, selectedTerrain={},
             terrainCenterX=0.5, terrainCenterY=0.5, terrainCardX=0.35, terrainCardY=0.5,
-            replayInfo=dict(stepText="", stepLabel="", stepUnit="", stepKind="", stepSide="",
-                            stepSummary="", endTime="—", firstTime="—", lastTime="—",
-                            observedTime="—", recordedTime="—",
-                            calibrationVersion="—", unavailable="", unavailableCount=0,
-                            backgroundNote="", boardDimensions="",
-                            loading=False, error="", hasIndex=False),
+            replayInfo={},
         )
         self.replay_view = ReplayView()
 
@@ -88,23 +83,22 @@ class Workflows(QObject):
     def selected_terrain_id(self):
         return self._selected_terrain_id
 
-    @Property("QVariantList", notify=changed)
+    @Property("QVariantList", notify=formChanged)
     def fields(self):
         return self._fields
 
-    @Property(str, notify=changed)
+    @Property(str, notify=formChanged)
     def formTitle(self):
-        return f"Unit information · {self._unit_id}" if self._form_kind == "profile" else "Terrain information"
+        return f"Unit information · {self._unit_id}" if self._unit_id else "Unit information"
 
-    @Property(str, notify=changed)
+    @Property(str, notify=formChanged)
     def formError(self):
         return self._form_error
 
-    @Slot()
-    def clearFormError(self):
-        if self._form_error:
-            self._form_error = ""
-            self.changed.emit()
+    def _set_form_error(self, error):
+        if error != self._form_error:
+            self._form_error = error
+            self.formChanged.emit()
 
     def kind(self, state):
         return "recovery" if state.recovery["active"] else "replay" if self.match.replay.active else self.mode
@@ -135,7 +129,7 @@ class Workflows(QObject):
         catalog = state.units.types[unit["type_id"]]
         values = {**catalog.get("attributes", {}), **unit["attributes"]}
         summary, reference = catalog_rows(state.units, catalog, values)
-        self._unit_id, self._reference, self._form_kind = uid, state.source_ref, "profile"
+        self._unit_id, self._reference = uid, state.source_ref
         self._fields = self._build_fields(summary + [
             ("speed_in", "Speed (inches)", values.get("speed_in"), "number", None),
             ("height", "Rule height", values.get("height"), "number", None),
@@ -147,6 +141,7 @@ class Workflows(QObject):
             ("engaged", "Currently engaged", values.get("engaged"), "bool", None),
             ("wavering", "Currently wavering", values.get("wavering"), "bool", None),
         ] + reference)
+        self.formChanged.emit()
         self.profileLoaded.emit()
         return True
 
@@ -154,7 +149,7 @@ class Workflows(QObject):
     def closeProfile(self):
         if self._profile_open or self._form_error:
             self._profile_open = False
-            self._form_error = ""
+            self._set_form_error("")
             self.refresh()
 
     @staticmethod
@@ -168,7 +163,8 @@ class Workflows(QObject):
             self.mode, self.points = "live", []
         if not state.registration_editable:
             if self.mode == "terrain":
-                self.mode, self.points, self._form_error = "live", [], ""
+                self.mode, self.points = "live", []
+                self._set_form_error("")
                 self._terrain_form = None
             self._selected_terrain_id = ""
             self._terrain_info_open = False
@@ -182,7 +178,7 @@ class Workflows(QObject):
             if state.stage != "playback" or kind != "live" or not uid or uid not in state.units.units:
                 self._profile_open = False
             elif uid != self._unit_id:
-                self._form_error = ""
+                self._set_form_error("")
                 self._load_profile(state, uid)
 
         terrain_rows = (
@@ -235,7 +231,6 @@ class Workflows(QObject):
                     u_side = unit_list_side(state, u_id, default="")
                     timeline.append(dict(
                         index=idx,
-                        kind=entry["kind"],
                         label=entry["label"],
                         unit=u_id,
                         side=u_side,
@@ -246,67 +241,63 @@ class Workflows(QObject):
                 self._replay_steps = timeline
                 self.replayStepsChanged.emit()
 
-        note = recovery["note"] if kind == "recovery" else replay.error if kind == "replay" else self.bridge.display_note(state)
-        if kind == "debug":
+        note = ""
+        if kind == "recovery":
+            note = recovery["note"]
+        elif kind == "replay":
+            note = replay.error
+        elif kind == "debug":
             note = self._debug_note
-        scene = replay.scene
-        step = replay.steps[replay.selected] if replay.steps else None
-        unavailable = []
-        observed_time = recorded_time = calib_ver = dimensions = bg_note = "—"
-        if scene is not None and scene["step"] == step:
-            obs = scene["display_observation"]
-            stamp = lambda value: "unknown" if value is None else f"{value:.2f}s"
-            observed_time = stamp(obs.get("observation_timestamp_seconds"))
-            recorded_time = stamp(obs.get("timestamp_seconds"))
-            calib_ver = f"v{scene['calibration']['version']}"
-            dims = scene["board_size_mm"]
-            dimensions = f"{dims[0]:g} × {dims[1]:g} mm"
-            bg_note = scene.get("background_note", "")
-            for uid, unit in scene["units"].items():
-                corners = unit.get("corners_mm")
-                try:
-                    pts = np.asarray(corners, dtype=float) if corners is not None else np.empty((0, 2))
-                except (TypeError, ValueError):
-                    pts = np.empty((0, 2))
-                if not (unit.get("active", True) and unit.get("position_status") == "available"
-                        and pts.shape == (4, 2) and np.isfinite(pts).all()):
-                    reason = "inactive" if not unit.get("active", True) else "unavailable"
-                    unavailable.append(f"{uid} ({reason})")
-        else:
-            dimensions = ""
-            bg_note = ""
+        elif kind != "live":
+            note = self.bridge.display_note(state)
+        replay_info = {}
+        if kind == "replay":
+            scene = replay.scene
+            step = replay.steps[replay.selected] if replay.steps else None
+            unavailable = []
+            observed_time = recorded_time = calib_ver = dimensions = bg_note = "—"
+            if scene is not None and scene["step"] == step:
+                obs = scene["display_observation"]
+                stamp = lambda value: "unknown" if value is None else f"{value:.2f}s"
+                observed_time = stamp(obs.get("observation_timestamp_seconds"))
+                recorded_time = stamp(obs.get("timestamp_seconds"))
+                calib_ver = f"v{scene['calibration']['version']}"
+                dims = scene["board_size_mm"]
+                dimensions = f"{dims[0]:g} × {dims[1]:g} mm"
+                bg_note = scene.get("background_note", "")
+                for uid, unit in scene["units"].items():
+                    if replay_unit_corners(unit) is None:
+                        reason = "inactive" if not unit.get("active", True) else "unavailable"
+                        unavailable.append(f"{uid} ({reason})")
+            else:
+                dimensions = ""
+                bg_note = ""
 
-        step_unit = (step.get("unit_id") or "") if step else ""
-        step_side = ""
-        if step_unit and step_unit in state.units.units:
-            step_type = state.units.units[step_unit]["type_id"]
-            step_side = state.units.types.get(step_type, {}).get("list_id", "")
-        step_summary = step_summary_text(step)
+            step_unit = (step.get("unit_id") or "") if step else ""
+            step_side = unit_list_side(state, step_unit, default="")
+            step_summary = step_summary_text(step)
 
-        replay_info = dict(
-            stepText=(f"Step {replay.selected} / {len(replay.steps) - 1}" if replay.steps
-                      else "Loading history…" if replay.loading else "No steps"),
-            stepLabel=step["label"] if step else "",
-            stepUnit=step_unit,
-            stepKind=step["kind"] if step else "",
-            stepSide=step_side,
-            stepSummary=step_summary,
-            endTime=f"{step['end_timestamp_seconds']:.2f}s" if step else "—",
-            firstTime=f"{replay.steps[0]['end_timestamp_seconds']:.1f}s" if replay.steps else "—",
-            lastTime=f"{replay.steps[-1]['end_timestamp_seconds']:.1f}s" if replay.steps else "—",
-            observedTime=observed_time,
-            recordedTime=recorded_time,
-            calibrationVersion=calib_ver,
-            unavailable=", ".join(unavailable),
-            unavailableCount=len(unavailable),
-            backgroundNote=bg_note,
-            boardDimensions=dimensions,
-            loading=replay.loading,
-            hasIndex=replay.has_index,
-            error=replay.error or "",
-        )
-        if kind == "replay" and step is not None:
-            note = f"Step {replay.selected}: {step['label']} | " + (note or "")
+            replay_info = dict(
+                stepText=(f"Step {replay.selected} / {len(replay.steps) - 1}" if replay.steps
+                          else "Loading history…" if replay.loading else "No steps"),
+                stepLabel=step["label"] if step else "",
+                stepUnit=step_unit,
+                stepSide=step_side,
+                stepSummary=step_summary,
+                endTime=f"{step['end_timestamp_seconds']:.2f}s" if step else "—",
+                firstTime=f"{replay.steps[0]['end_timestamp_seconds']:.1f}s" if replay.steps else "—",
+                lastTime=f"{replay.steps[-1]['end_timestamp_seconds']:.1f}s" if replay.steps else "—",
+                observedTime=observed_time,
+                recordedTime=recorded_time,
+                calibrationVersion=calib_ver,
+                unavailable=", ".join(unavailable),
+                unavailableCount=len(unavailable),
+                backgroundNote=bg_note,
+                boardDimensions=dimensions,
+                error=replay.error or "",
+            )
+            if step is not None:
+                note = f"Step {replay.selected}: {step['label']} | " + (note or "")
 
         candidate = recovery["preview"]
         has_candidate = bool(candidate is not None and candidate["prediction"]["masks"][0].any())
@@ -324,7 +315,6 @@ class Workflows(QObject):
                 terrain_note = sam_hint
         view = dict(
             kind=kind,
-            rows=rows,
             note=note,
             busy=busy,
             review=review,
@@ -343,11 +333,10 @@ class Workflows(QObject):
             terrainPromptCount=len(draft.points),
             terrainSamHint=sam_hint,
             terrainNote=terrain_note,
-            step=replay.selected,
-            steps=len(replay.steps),
+            step=replay.selected if kind == "replay" else 0,
+            steps=len(replay.steps) if kind == "replay" else 0,
             calibrationPending=bool(calibration and (calibration["pending"] or calibration["draft"])),
             profileOpen=self._profile_open,
-            profileUnitId=self._unit_id,
             selectedTerrainId=self._selected_terrain_id,
             terrainInfoOpen=self._terrain_info_open,
             selectedTerrain=selected_terrain or {},
@@ -357,7 +346,7 @@ class Workflows(QObject):
             terrainCardY=float(self._terrain_card_anchor[1]),
             replayInfo=replay_info,
         )
-        if kind != "replay" or view != self._data:
+        if view != self._data:
             self._data = view
             self.changed.emit()
 
@@ -381,16 +370,15 @@ class Workflows(QObject):
             if not state.registration_editable or state.board.homography is None:
                 return
             self.bridge.clear_registration_vertices()
-            self.match.scene.terrain_clear_prompt()
+            self.match.scene_editing.terrain_clear_prompt()
             self.mode, self.points, self._reference = "terrain", [], state.source_ref
             self.terrain_tool, self._terrain_form = "Polygon", None
-            self._form_error = ""
+            self._set_form_error("")
             self.refresh()
             return
         if state.stage != "playback" or state.recovery["committing"]:
             return
-        if tool in ("recover", "correct") and (state.tracker_name != "edgetam" or not state.tracker_initialized
-                                                or state.model_failed):
+        if tool in ("recover", "correct") and (not state.tracker_initialized or state.model_failed):
             return
         if unit_id and (tool != "recover" or self.kind(state) != "live" or not can_recover_unit(state, unit_id)):
             return
@@ -411,7 +399,7 @@ class Workflows(QObject):
             if uid is None or uid not in state.units.units:
                 return
             self._profile_open = True
-            self._form_error = ""
+            self._set_form_error("")
             self._load_profile(state, uid)
             self.refresh()
             return
@@ -438,15 +426,10 @@ class Workflows(QObject):
         elif tool == "replay":
             self.refresh(self.match.replay.open())
 
-    def show_form(self, kind, rows):
-        self._form_kind = kind
-        self._form_error = ""
-        self._fields = self._build_fields(rows)
-        self.changed.emit()
-        self.formRequested.emit()
-
     @Slot("QVariantList", result=bool)
-    def saveForm(self, rows):
+    def saveProfile(self, rows):
+        if self.bridge.closed or not self._profile_open:
+            return False
         values = {}
         try:
             for row in rows:
@@ -465,39 +448,16 @@ class Workflows(QObject):
                     value = str(value).strip() or None
                 values[row["key"]] = value
         except ValueError as error:
-            self._form_error = str(error)
-            self.changed.emit()
+            self._set_form_error(str(error))
             return False
 
-        feedback = None
-        if self._form_kind == "profile":
-            receipt = self.match.scene_editing.update_unit_profile(self._unit_id, values, self._reference)
-        else:
-            if self._terrain_form is None:
-                self._form_error = "The terrain draft expired. Finish a new draft."
-                self.changed.emit()
-                return False
-            vertices, reference = self._terrain_form
-            receipt = self.match.scene_editing.add_terrain(vertices, values, reference)
-            if receipt.status != "rejected":
-                if self.terrain_tool == "Click prompt":
-                    self.match.scene.terrain_clear_prompt()
-                else:
-                    self.points = []
-                self._terrain_form = None
-                state = self.match.snapshot()
-                self._reference = state.source_ref
-                feedback = f"Terrain saved ({len(state.rules.terrain)} total)."
-
+        receipt = self.match.scene_editing.update_unit_profile(self._unit_id, values, self._reference)
         if receipt.status == "rejected":
-            self._form_error = receipt.reason
-            self.changed.emit()
+            self._set_form_error(receipt.reason)
             return False
-
-        self._form_error = ""
-        if self._form_kind == "profile" and self._profile_open:
-            self._load_profile(self.match.snapshot(), self._unit_id)
-        return self.refresh(receipt, feedback=feedback)
+        self._set_form_error("")
+        self._load_profile(self.match.snapshot(), self._unit_id)
+        return self.refresh(receipt)
 
     @Slot(str)
     def setTerrainTool(self, tool):
@@ -506,7 +466,7 @@ class Workflows(QObject):
         state = self.match.snapshot()
         if not state.registration_editable or (tool == "Click prompt" and not state.terrain_prompt.can_use_sam):
             return
-        self.match.scene.terrain_clear_prompt()
+        self.match.scene_editing.terrain_clear_prompt()
         self.terrain_tool, self._terrain_form = tool, None
         self.refresh()
 
@@ -518,7 +478,7 @@ class Workflows(QObject):
             return
         if self.terrain_tool == "Click prompt":
             if state.terrain_prompt.points:
-                self.refresh(self.match.scene.terrain_undo_point(state.source_ref))
+                self.refresh(self.match.scene_editing.terrain_undo_point(state.source_ref))
         elif self.points:
             self.points.pop()
             self.refresh()
@@ -527,11 +487,11 @@ class Workflows(QObject):
     def clearTerrainPrompt(self):
         if self.mode == "terrain" and self.terrain_tool == "Click prompt":
             self._terrain_form = None
-            self.refresh(self.match.scene.terrain_clear_prompt())
+            self.refresh(self.match.scene_editing.terrain_clear_prompt())
 
     def leave_terrain(self):
         if self.mode == "terrain":
-            self.match.scene.terrain_clear_prompt()
+            self.match.scene_editing.terrain_clear_prompt()
             self.mode, self.points, self._terrain_form = "live", [], None
 
     def _terrain_can_finish(self, state):
@@ -553,13 +513,13 @@ class Workflows(QObject):
             self._terrain_form = draft.source_vertices, draft.reference
         else:
             self._terrain_form = tuple(map(tuple, self.points)), self._reference
-        self.show_form("terrain", [
-            ("label", "Label", "Terrain", "text", None),
-            ("kind", "Terrain kind", "blocking", "choice",
-             [("blocking", "Blocking"), ("difficult", "Difficult"), ("obstacle", "Obstacle"),
-              ("hill", "Hill"), ("decorative", "Decorative")]),
-            ("height", "Rule height (optional)", None, "number", None),
-        ])
+        self._set_form_error("")
+        self.formRequested.emit()
+
+    @Slot()
+    def closeTerrainForm(self):
+        self._terrain_form = None
+        self._set_form_error("")
 
     @Slot(int)
     def selectReplayStep(self, index):
@@ -587,7 +547,7 @@ class Workflows(QObject):
         cx = row["centerX"] if anchor_x < 0 else float(np.clip(anchor_x, 0.02, 0.98))
         cy = row["centerY"] if anchor_y < 0 else float(np.clip(anchor_y, 0.02, 0.98))
         self._terrain_card_anchor = self._place_terrain_card(cx, cy)
-        self._form_error = ""
+        self._set_form_error("")
         self.refresh()
         self.terrainLoaded.emit()
 
@@ -608,7 +568,7 @@ class Workflows(QObject):
             self.selectTerrain(tid, True)
             return
         self._terrain_info_open = not self._terrain_info_open if not terrain_id else True
-        self._form_error = ""
+        self._set_form_error("")
         self.refresh()
         if self._terrain_info_open:
             self.terrainLoaded.emit()
@@ -622,11 +582,11 @@ class Workflows(QObject):
             if self._selected_terrain_id or self._terrain_info_open or self._form_error:
                 self._selected_terrain_id = ""
                 self._terrain_info_open = False
-                self._form_error = ""
+                self._set_form_error("")
                 changed = True
         elif self._terrain_info_open or self._form_error:
             self._terrain_info_open = False
-            self._form_error = ""
+            self._set_form_error("")
             changed = True
         if changed:
             self.refresh()
@@ -635,7 +595,7 @@ class Workflows(QObject):
         if self._selected_terrain_id or self._terrain_info_open or self._form_error:
             self._selected_terrain_id = ""
             self._terrain_info_open = False
-            self._form_error = ""
+            self._set_form_error("")
             return True
         return False
 
@@ -650,38 +610,54 @@ class Workflows(QObject):
             self._terrain_card_anchor = (float(np.clip(x, 0.04, 0.96)), float(np.clip(y, 0.04, 0.96)))
             self.refresh()
 
-    @Slot(str, str, str, str, result=bool)
-    def saveTerrainEdit(self, terrain_id, label, kind, height_text):
+    @Slot("QVariantMap", result=bool)
+    @Slot("QVariantMap", str, result=bool)
+    def saveTerrain(self, values, terrain_id=""):
         if self.bridge.closed:
             return False
-        state = self.match.snapshot()
         try:
-            clean_label = str(label or "").strip()
-            if not clean_label:
+            label = str(values.get("label") or "").strip()
+            if not label:
                 raise ValueError("Enter a terrain label.")
-            clean_kind = str(kind or "").strip() or "blocking"
-            values = {"label": clean_label, "kind": clean_kind}
-            if clean_kind != "obstacle":
-                raw_h = str(height_text if height_text is not None else "").strip()
-                if raw_h == "":
-                    values["height"] = None
-                else:
-                    h_val = float(raw_h)
-                    if not math.isfinite(h_val) or h_val < 0:
-                        raise ValueError("Enter a finite, non-negative height, or leave unknown values empty.")
-                    values["height"] = h_val
+            kind = str(values.get("kind") or "").strip() or "blocking"
+            raw_height = values.get("height")
+            height_text = "" if raw_height is None else str(raw_height).strip()
+            height = 1 if kind == "obstacle" else float(height_text) if height_text else None
+            if height is not None and (not math.isfinite(height) or height < 0):
+                message = ("Enter a finite, non-negative height, or leave unknown values empty." if terrain_id else
+                           "Enter finite, non-negative numbers, or leave unknown values empty.")
+                raise ValueError(message)
+            fields = dict(label=label, kind=kind, height=height)
         except ValueError as error:
-            self._form_error = str(error)
-            self.changed.emit()
+            self._set_form_error(str(error))
             return False
-        receipt = self.match.scene_editing.update_terrain(terrain_id, values, state.source_ref)
+
+        if terrain_id:
+            receipt = self.match.scene_editing.update_terrain(terrain_id, fields, self.match.snapshot().source_ref)
+            feedback = f"Updated terrain {label} ({terrain_id})."
+        else:
+            if self._terrain_form is None:
+                self._set_form_error("The terrain draft expired. Finish a new draft.")
+                return False
+            vertices, reference = self._terrain_form
+            receipt = self.match.scene_editing.add_terrain(vertices, fields, reference)
+            if receipt.status != "rejected":
+                if self.terrain_tool == "Click prompt":
+                    self.match.scene_editing.terrain_clear_prompt()
+                else:
+                    self.points = []
+                self._terrain_form = None
+                state = self.match.snapshot()
+                self._reference = state.source_ref
+                feedback = f"Terrain saved ({len(state.rules.terrain)} total)."
+
         if receipt.status == "rejected":
-            self._form_error = receipt.reason
-            self.changed.emit()
+            self._set_form_error(receipt.reason)
             return False
-        self._form_error = ""
-        self.refresh(receipt, feedback=f"Updated terrain {clean_label} ({terrain_id}).")
-        self.terrainLoaded.emit()
+        self._set_form_error("")
+        self.refresh(receipt, feedback=feedback)
+        if terrain_id:
+            self.terrainLoaded.emit()
         return True
 
     @Slot(str, result=bool)
@@ -691,13 +667,12 @@ class Workflows(QObject):
         state = self.match.snapshot()
         receipt = self.match.scene_editing.delete_terrain(terrain_id, state.source_ref)
         if receipt.status == "rejected":
-            self._form_error = receipt.reason
-            self.changed.emit()
+            self._set_form_error(receipt.reason)
             return False
         if self._selected_terrain_id == terrain_id:
             self._selected_terrain_id = ""
             self._terrain_info_open = False
-        self._form_error = ""
+        self._set_form_error("")
         self.refresh(receipt, feedback=f"Removed terrain {terrain_id}.")
         return True
 
@@ -740,7 +715,7 @@ class Workflows(QObject):
             self.recovery_vertices.clear()
             self._recovery_hover = False
             self._recovery_target = ""
-            self._form_error = ""
+            self._set_form_error("")
             self.refresh()
         elif action == "clear":
             self.recovery_vertices.clear()
@@ -779,10 +754,7 @@ class Workflows(QObject):
         state = self.bridge.displayed_state or self.match.snapshot()
         if self.kind(state) != "recovery" or state.recovery["busy"] or state.recovery["committing"]:
             return
-        width, height = self.bridge.display_size
-        left, right = sorted((min(max(x0, 0), width - 1), min(max(x1, 0), width - 1)))
-        top, bottom = sorted((min(max(y0, 0), height - 1), min(max(y1, 0), height - 1)))
-        vertices = [[left, top], [right, top], [right, bottom], [left, bottom]]
+        vertices = clamped_rectangle(x0, y0, x1, y1, self.bridge.display_size)
         source = transform_points(vertices, state.board.homography["inverse_matrix"])
         receipt = self.match.recovery.manual_mask(source, state.source_ref)
         if receipt.status != "rejected":
@@ -888,7 +860,7 @@ class Workflows(QObject):
             else:
                 source = transform_points([x, y], state.board.homography["inverse_matrix"])
                 if self.terrain_tool == "Click prompt":
-                    self.refresh(self.match.scene.terrain_point(source, positive, state.source_ref))
+                    self.refresh(self.match.scene_editing.terrain_point(source, positive, state.source_ref))
                     return True
                 if positive:
                     self.points.append(source.tolist())
@@ -926,8 +898,8 @@ class Workflows(QObject):
             self._recovery_hover = False
             self.bridge.publish_local_change()
 
-    @Slot(str, float, float, int, int)
-    def dropUnit(self, uid, x, y, revision, generation):
+    @Slot(str, float, float, int)
+    def dropUnit(self, uid, x, y, generation):
         self._recovery_hover = False
         state = self.bridge.displayed_state or self.match.snapshot()
         candidate = state.recovery["preview"]
@@ -993,27 +965,7 @@ class Workflows(QObject):
             if len(points) >= 2:
                 cv2.polylines(rgba, [points], False, (28, 22, 14, 235), max(4, round(4.4 * scale)), cv2.LINE_AA)
                 cv2.polylines(rgba, [points], False, line_bgra, max(2, round(2.2 * scale)), cv2.LINE_AA)
-            node_r = max(10, round(11.0 * scale))
-            font = ui_font(max(13, round(14 * scale)), bold=True)
-            height, width = rgba.shape[:2]
-            for i, point in enumerate(points):
-                px, py = int(point[0]), int(point[1])
-                cv2.circle(rgba, (px, py), node_r + 2, (28, 22, 14, 245), -1, cv2.LINE_AA)
-                cv2.circle(rgba, (px, py), node_r, line_bgra, -1, cv2.LINE_AA)
-                label = str(i + 1)
-                bbox = font.getbbox(label)
-                tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-                x0 = max(0, px - node_r)
-                y0 = max(0, py - node_r)
-                x1 = min(width, x0 + node_r * 2)
-                y1 = min(height, y0 + node_r * 2)
-                if x1 > x0 and y1 > y0:
-                    pil_roi = Image.fromarray(rgba[y0:y1, x0:x1], "RGBA")
-                    ImageDraw.Draw(pil_roi).text(
-                        ((x1 - x0 - tw) // 2 - bbox[0], (y1 - y0 - th) // 2 - bbox[1]),
-                        label, font=font, fill=(28, 22, 14, 255),
-                    )
-                    rgba[y0:y1, x0:x1] = np.asarray(pil_roi)
+            draw_numbered_vertices(rgba, points, scale, fill=line_bgra, outline=(28, 22, 14, 245))
 
     def render_video(self, state, frame):
         kind = self.kind(state)

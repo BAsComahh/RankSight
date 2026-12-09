@@ -6,7 +6,7 @@ Qt 是唯一的桌面视频客户端。它提供首帧注册、Live 几何查询
 conda run --no-capture-output -n sam3-demo python -m frontend.qt inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --seconds 30
 ```
 
-`python -m frontend` 和 `python -m tools.sam3_registration` 使用同一个 Qt 入口。独立图片分割、桌角与边界诊断由 `tools/` 调用相应查看器。无窗口调用使用 [MatchApplication](../application/README.md)。
+`python -m frontend` 和 `python -m tools.sam3_registration` 使用同一个 Qt 入口。2026-12-09 退役独立图片、桌角及边界诊断工具，桌面检测和托盘拟合继续在视频流程使用。无窗口调用使用 [MatchApplication](../application/README.md)。
 
 已完成注册可通过 `--registration DIRECTORY` 或 `--registration DIRECTORY/prompts.json` 载入，也可在注册页选择 `Load registration`。程序以存档帧开始，恢复原 ID、mask、绑定、标定和属性，并锁定注册。每次启动均创建本次 reference 和 history。
 
@@ -24,15 +24,15 @@ conda run --no-capture-output -n sam3-demo python -m frontend.qt inputs/Ja5-2RIO
 | `--preview-width` | 960 像素的初始画面宽度，提示仍用完整拉正帧坐标 |
 | `--device` | 自动选显存最多的可用 GPU，无可用 GPU 时 CPU |
 | `--segmentor` | `facebook/sam3`，初始分割模型 checkpoint |
-| `--tracker` | `edgetam`，可选 `sam3`／`cutie` |
-| `--tracker-model` | 使用所选后端默认模型；EdgeTAM 为 `yonigozlan/EdgeTAM-hf` |
+| `--tracker` | `edgetam`，兼容参数，可省略 |
+| `--tracker-model` | EdgeTAM 默认 `yonigozlan/EdgeTAM-hf` |
 | `--tracker-cache` | `outputs/model_cache` |
 | `--profile` | 关闭额外 GPU 同步计时 |
 | `--output-dir` | `outputs/sam3_registration` |
 
-界面确认桌角和物理尺寸，预填 72×48 英寸。托盘搜索固定 adaptive。稳定时复用矩形，重拟合时质心位移超过托盘短边 50% 则直接完整搜索。其余先用旧框拟合，失败时完整回退。追踪调度默认间隔 1 秒，worker 在可提交时处理最新未消费源帧。`--inference-fps` 可调整上限，`--tracker` 选择后端，`--tracker-model` 覆盖该后端权重。
+界面确认桌角和物理尺寸，预填 72×48 英寸。托盘搜索固定 adaptive。稳定时复用矩形，重拟合时质心位移超过托盘短边 50% 则直接完整搜索。其余先用旧框拟合，失败时完整回退。追踪调度默认间隔 1 秒，worker 在可提交时处理最新未消费源帧。`--inference-fps` 可调整上限，`--tracker-model` 覆盖 EdgeTAM 权重。
 
-试运行设置见 `application/config.py`。持续缺失门槛为 10 秒，EdgeTAM 单次自动恢复采用相似度 0.70／分差 0.10。实时 facing 默认停用。托盘稳定复用要求质心移动不超过短边的 5%，且原图 mask IoU 至少为 0.90。动作记录的启动阈值为 30 mm／30°，停稳阈值为 4 mm／4°，停稳时间为 5 秒。
+试运行设置见 `application/config.py`。持续缺失门槛为 10 秒，EdgeTAM 单次自动恢复采用相似度 0.70／分差 0.10。正面由注册时手动标记，播放时清除活动正面。托盘稳定复用要求质心移动不超过短边的 5%，且原图 mask IoU 至少为 0.90。动作记录的启动阈值为 30 mm／30°，停稳阈值为 4 mm／4°，停稳时间为 5 秒。
 
 ## UI 重构设计与 Qt 接入（D33／D34）
 
@@ -62,9 +62,6 @@ frontend/qt/                         Qt Quick 控件、窗口、画面和工作�
 frontend/arguments.py                视频命令行参数
 frontend/presentation.py             单位不确定项的展示判断
 frontend/shared/layers.py            查询几何叠加
-frontend/image/                      独立图片分割与注册工具
-frontend/corner_picker.py            独立桌角工具
-frontend/boundary_viewer.py          独立边界阶段诊断
 application/app.py                   无窗口比赛入口、tick、快照、reset／close
 application/session.py               源时钟、调度、注册归档接纳及历史生命周期
 application/diagnostics.py           运行日志、故障栈与进程／GPU 内存探针
@@ -85,7 +82,6 @@ components/motion_history.py         起终点停稳动作识别及缺口记录
 components/replay.py                 固定读取边界下的动作索引与历史场景重建
 components/sam3/video/predictor.py   已有 SAM 模型与官方会话接口
 components/registration/             单位表、mask 切图及最终快照保存
-components/facing/                   源图去背景、DVMNet 适配与矩形正面边选择
 components/boundary_detection/table.py  可复用桌角检测接口
 components/boundary_detection/tray/  已有托盘拟合及批量适配
 ```
@@ -115,7 +111,7 @@ MatchApplication 内部的 GameData（不作为 UI 接口公开）
   reference_folder   已完成注册的保存目录，也是注册锁定依据
 ```
 
-`data.accept_observation(prediction, frame, metadata)` 接纳同一源帧的结果并更新正面估计；运行层核对任务 generation 后接纳后台结果；注册控制器在成功保存后启用失败判定和该次历史写入器。后续接纳传播结果或人工修改状态时记录历史。每条历史含独立 `sequence`、`kind`、接纳／操作时的 `frame_index`／`timestamp_seconds` 和几何自身的 `observation_frame_index`／`observation_timestamp_seconds`。两者可能不同，迟到几何不会把当前人工状态写到过去，也不能当作新的几何采样。按本局 `unit_id` 索引的 `units` 保存 type、有效属性、源坐标 `corners_source`／`center_source`、派生 `corners_mm`、`position_status`、追踪状态／可见性和 `state`（含 engaged／wavering／facing）。未知值保留 null，无有效托盘为 null／unavailable，available 不是准确率判断。相同源帧和内容不重复追加，同帧不同编辑按 sequence 保序。
+`data.accept_observation(prediction, frame, metadata)` 接纳同一源帧的结果；运行层核对任务 generation 后接纳后台结果；注册控制器在成功保存后启用失败判定和该次历史写入器。后续接纳传播结果或人工修改状态时记录历史。每条历史含独立 `sequence`、`kind`、接纳／操作时的 `frame_index`／`timestamp_seconds` 和几何自身的 `observation_frame_index`／`observation_timestamp_seconds`。两者可能不同，迟到几何不会把当前人工状态写到过去，也不能当作新的几何采样。按本局 `unit_id` 索引的 `units` 保存 type、有效属性、源坐标 `corners_source`／`center_source`、派生 `corners_mm`、`position_status`、追踪状态／可见性和 `state`（含 engaged／wavering／facing）。未知值保留 null，无有效托盘为 null／unavailable，available 不是准确率判断。相同源帧和内容不重复追加，同帧不同编辑按 sequence 保序。
 
 `app.snapshot()` 发布冻结展示数据，图像／mask 共享只读引用；查询在应用内捕获同帧场景与来源信息，历史回放使用自身固定读取边界。Space／Q 清除工具并回到最新实况。R 清空当前观测、绑定及短缓存，保留类型目录、桌面标定、原有地形及旧数据库；旧待写批次继续重试。矩形历史包含 `calibration_version`，对应最终坐标变换和尺寸保存在数据库与 `data.calibrations` 中，旧历史不随重新标定改写。
 
@@ -175,7 +171,7 @@ segment = read_event_history(history_path, events[0]["event_id"]) if events else
 
 播放页点击 `Replay` 打开本次注册的历史，默认定位最后一个已完成动作；没有已完成动作时为初始 Step 0。关闭重开会重新定位到当时的末步。回放占主画面，以毫米平面中的矩形和实例 ID 表示单位。后台的视频源、追踪和历史记录继续运行。点击 `Back to Live` 或按 `Esc` 返回最新实况。
 
-每个新动作只在其停稳窗口内比较同帧 mask 和托盘，挑选框内覆盖好、框外溢出少的拉正截图。暂存停稳窗口中的可用候选帧，选中帧在动作完成后后台写入本次注册的 `replay_frames/v版本_s序号.jpg`。截图按对应源观测绘制整盘矩形和 ID，动作箭头和旋转提示以事件确认位姿为准。读不到截图时尝试独立解码其源帧，无合格画面则回到终点，仍无图就显示基础棋盘和 `Step image unavailable`。Step 0 与已保存的旧动作继续按原终点图读取；旧档因标定切换中断的派生动作仍按旧算法只读重建，可独立解码当时源帧。
+每个新动作只在其停稳窗口内比较同帧 mask 和托盘，挑选框内覆盖好、框外溢出少的拉正截图。暂存停稳窗口中的可用候选帧，选中帧在动作完成后后台写入本次注册的 `replay_frames/v版本_s序号.jpg`。截图按对应源观测绘制整盘矩形和 ID，动作箭头和旋转提示以事件确认位姿为准。读不到截图时尝试独立解码其源帧，无合格画面则回到终点，仍无图就显示基础棋盘和 `Step image unavailable`。Step 0 与已保存的旧动作继续按原终点图读取；2026-12-09 退役标定中断后的旧事件重建；回放直接读取已保存的完成事件，可独立解码当时源帧。
 
 - 初始注册为 Step 0。每个已完成 Move 或 Rotate 各占一步，按动作结束的几何源时间排序。同一结束时间先列 Move，再列 Rotate，并保留各事件的独立身份。
 - `Previous`／`Next` 按钮、`←`／`→` 或 `A`／`D` 切换步骤。回放中的 D 用于下一步，实况中的 D 仍用于测距。首尾会停在有效步骤范围内。
@@ -213,7 +209,7 @@ EdgeTAM 失败实例先进入内部 Missing；`recovery_phase=queued/searching` 
 2. 满意后将原 ID 标签拖到黄色候选上；拖放就是确认，成功后返回实况，一次接回一个。候选丢失时不能提交，拖到其他正常单位占用的位置会被拒绝。
 3. `Clear / Retry` 清空候选重来；`Cancel`／Esc／Q／Space 放弃未确认草稿。切工具、回放、B08 和 R 也会使草稿失效，迟到结果不生效。提交中的草稿按钮暂不可用。
 
-**拖放前原关联仍照常记录和参与规则。** 取消主动纠错不新增失败或历史缺口，原本已失败的单位仍失败；这些是 D31 的明确选择。成功只解除目标的失败锁并清缺失计时，保留原 ID／属性／旧历史／初始参考。旧正面清除，mask 本身不恢复方向；有初始 F 参考且独立 DVMNet 选边成功时，可在对应观测重新取得实验性正面。运行期人工正面补充仍待 F06，方向未知时相关规则可能不可用。托盘拟合失败仍单独标为几何不可用。
+**拖放前原关联仍照常记录和参与规则。** 取消主动纠错不新增失败或历史缺口，原本已失败的单位仍失败；这些是 D31 的明确选择。成功只解除目标的失败锁并清缺失计时，保留原 ID／属性／旧历史／初始参考。接回时清除目标的旧正面。运行期人工正面补充仍待 F06，方向未知时相关规则可能不可用。托盘拟合失败仍单独标为几何不可用。
 
 候选显示观测时间；恢复计算可能增加观测延迟，但不停止视频源。手动点按实际已显示帧采样，确认前先让正常追踪与候选对齐，按同一帧正常 mask 检查占用，再接回原 ID；片尾也可使用。历史区分 `manual_recovery`、`reviewed_recovery` 与 `automatic_recovery`，保留操作／观测两种源时间和标定版本，保留目标动作锚点，清空其停稳窗口。接回后须重新停稳才确认动作。图库追加及其他后端的恢复尚未实现。
 
@@ -246,53 +242,19 @@ Qt 规则资料和地形表单打开时，源播放、追踪与历史继续。�
 
 LOS 找到清晰采样线时提供证据；没找到只能返回 `Uncertain`。原型只在目标完全不在前方弧时直接返回 `Blocked`；场景存在未拟合单位时不会将该不完整场景的射线升级为确定清晰。Hill、地形内外及 Height 等仅按已登记区域计算，未登记障碍仍可能改变结果。
 
-当前支持普通单位、War Engine 的部分例外以及 Fly／Pathfinder／Leaper。Individual 移动暂不可用，未支持特殊规则会显示警告。DVMNet 辅助正面选边已试接入，但真实 180° 转身、方形 90° 对称和拒判可靠性仍待验证。单位定位和规则输入未做实际视频精度评估；视频采用第三版或其他规则包时不可当作第四版完整裁决。
+当前支持普通单位、War Engine 的部分例外以及 Fly／Pathfinder／Leaper。Individual 移动暂不可用，未支持特殊规则会显示警告。单位定位和规则输入未做实际视频精度评估；视频采用第三版或其他规则包时不可当作第四版完整裁决。
 
-### DVMNet 辅助正面
+### 注册正面
 
-**以下为保留的实验实现。** 默认停用实时 facing，初始 F 资料可保存。启用时用矩形连续性维护正面并进行轻量外观检查，仅在方向可疑时调用 DVMNet。实例恢复后可独立尝试恢复方向。
+首帧使用 Set Front（F）标注已接纳托盘的正面。完成注册时与同帧几何一并保存，载入归档时恢复；开始播放后清除活动正面。2026-12-09 退役运行期 DVMNet 正面估计，试验设计与结果见 [项目思路](../项目思路.md#2026-11-10dvmnet-首次接入与证据按需调度前)。
 
-首帧用 F 标正面，完成注册后冻结该单位同帧参考。轻量检查将源图按托盘及候选正面归一化为 48×48 小图，在共同 mask 前景内比较颜色纹理；背景不参与分数。非方形比较相反两侧，方形比较四侧。当前方向匹配低、替代方向明显更好，或当前不可比而替代方向有支持，连续两次不同源帧满足才调用 DVMNet。前景／纹理不足时不给匹配分数，不将其当作已确认正确。
-
-DVMNet 只选择当前矩形的正面边，**精确角度始终来自矩形**。模型参考和当前目标均从源图取图，用各自 mask 去背景并填 RGB(124,116,104)。轻量检查只触发恢复，不直接翻转正面；其基准只在初始 F 或成功接纳模型结果时更新，初始图库和模型冻结参考不追加。
-
-仅方向可疑时，等待恢复以及恢复失败后均保留原正面侧关联为 Estimated，角度随有效矩形更新。箭头为琥珀色，状态区显示 Facing recovery pending／failed；规则可继续使用 Estimated，并提示警告。没有初始 F、真实追踪／几何不可用，或 mask 接回后独立方向恢复失败且无旧值可回退时，正面仍 unknown，不画箭头。方向失败不会加入 A／B 身份 Missing 名单，也不打断位置动作。
-
-恢复失败后，目标外观相较失败样本明显变化、且满足最小源时间间隔才重试。正常检查和等待不会逐帧调用模型。显示的 facing n/m 是已有方向／参与检查实例数，不是准确率。
-
-首次准备资源（本机已准备）运行：
-
-```powershell
-python -m tools.setup_facing
-# 复用已有离线实验资源，避免重复下载
-python -m tools.setup_facing --reuse-experiment outputs/dvmnet_experiment/20261110
-```
-
-配置在 `application/config.py`；下列数值均为可调整试验参数：
-
-| 设置 | 默认值 | 用途 |
-| --- | --- | --- |
-| DVMNET_FACING_ENABLED／DVMNET_FACING_CACHE | True／outputs/model_cache/dvmnet | 启用及资源位置 |
-| FACING_CHECK_MIN_SIMILARITY | 0.35 | 当前相关性过低，或当前不可比但替代方向获得支持 |
-| FACING_CHECK_ALTERNATIVE_MARGIN | 0.15 | 替代方向领先当前方向的分差 |
-| FACING_CHECK_CONSECUTIVE | 2 | 连续不同源帧的可疑观测数 |
-| FACING_CHECK_MIN_COVERAGE | 0.25 | 小图共同有效前景占比下限 |
-| FACING_RETRY_APPEARANCE_CHANGE | 0.12 | 失败后新外观证据的变化量下限 |
-| FACING_RETRY_MIN_SECONDS | 2.0 | 失败后最小重试间隔，还须有新外观证据 |
-| FACING_EDGE_MARGIN_DEG | 20.0 | DVMNet 粗方向选边的角误差分差保护 |
-
-相关性使用前景 RGB 分通道去均值的归一化相关，范围 -1～1。新外观通常取前景平均绝对 RGB 差（像素为 0～1）；两样本各有足够前景但共同区域不足时，取 mask 的 1-IoU。参数不是方向概率；真实光照／遮挡和对称转向的误触发／漏检尚未校准。
-
-模型在启动串行队列内加载并预热；播放中的轻量检查和恢复都使用同帧 mask／托盘，源持续播放。加载错误独立显示，普通追踪继续。B08 保留兼容参考及检测状态，R 清除并丢弃迟到结果；仅在对应观测被接纳后提交检测器状态。历史保存阶段、分数、是否调用模型及最近独立判定来源，不保存小图或改写旧记录。H03 仍按无向托盘轴识别旋转，不新增 180° 正面变化事件。关闭功能时沿用原矩形连续性，其自身仍有对称歧义。
-
-资源、官方固定源码及依赖位于忽略缓存，权重校验和安全加载由组件执行，不复制进受版本管理代码。外部许可边界、实测和未验证范围见根目录《项目思路》2026-11-10 接入节。
 ## 追踪优化实验选项
 
 正式客户端固定 adaptive：质心及 mask IoU 满足稳定条件时复用上一接纳矩形。需要重拟合时，超过托盘短边 50% 的质心位移直接触发完整搜索，其余先局部拟合再按需回退。更换类型尺寸／标定或 R 重置不复用不兼容的旧解。底层 full／local 接口保留作无窗口对照，不再提供客户端 `--tray-search` 参数。界面分别显示 SAM 操作与托盘耗时。
 
 `--profile` 开启 SAM3 GPU 分段同步并导出任务计时到终端给出的 `outputs/tracking_comparison/sam_.../`；额外同步可能影响速度，和正常模式分开比较。候选后端记录包含后处理／回传的操作总时延，不伪造细分 GPU 时间。
 
-`--tracker sam3|cutie|edgetam` 选择注册后的传播模型，默认 `edgetam`（`application/config.py` 的 `DEFAULT_TRACKER`）。首帧仍使用 SAM3；所选模型一起在启动时加载，首次播放交接 masks 后才启动视频源时钟。候选初始化和重置由同一工作线程串行执行。设置、权重来源和启动命令见 [tracking](../components/tracking/README.md)。LK 已移除。
+SAM3 负责首帧提示分割，EdgeTAM 负责后续视频传播。两者在启动时加载，首次播放交接 masks 后才启动视频源时钟。候选初始化和重置由同一工作线程串行执行。设置、权重来源和启动命令见 [tracking](../components/tracking/README.md)。LK 已移除。
 
 2026-11-08 已完成现有播放后入口的持续显示／不停源改造。首帧注册仍按原约定编辑并一次保存；手动恢复、单次自动搜索及候选审核于 2026-11-09 接入。自动门槛的准确率验证、拒绝排除及 what-if 布局问题仍见根目录 [待澄清列表](../待澄清列表.md)。
 

@@ -1,9 +1,9 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 
 CheckBox {
     id: control
-    readonly property Theme theme: Theme {}
     spacing: 8
     padding: 2
 
@@ -12,20 +12,20 @@ CheckBox {
         implicitHeight: 18
         x: control.leftPadding
         y: parent.height / 2 - height / 2
-        radius: control.theme.radiusXs
-        color: control.checked ? control.theme.accent
-             : (control.hovered ? control.theme.bgSubtle : control.theme.bgTrack)
+        radius: Theme.radiusXs
+        color: control.checked ? Theme.accent
+             : (control.hovered ? Theme.bgSubtle : Theme.bgTrack)
         border.width: (control.checked || control.visualFocus) ? 1.5 : 1
-        border.color: control.visualFocus ? control.theme.selection
-                    : control.checked ? control.theme.accentBorder
-                    : (control.hovered ? control.theme.borderStrong : control.theme.borderStrong)
+        border.color: control.visualFocus ? Theme.selection
+                    : control.checked ? Theme.accentBorder
+                    : Theme.borderStrong
 
         Canvas {
             id: mark
             anchors.fill: parent
             visible: control.checked
             antialiasing: true
-            property color strokeColor: control.theme.inkOnAccent
+            property color strokeColor: Theme.inkOnAccent
             onStrokeColorChanged: requestPaint()
             onVisibleChanged: if (visible) requestPaint()
             onPaint: {
@@ -47,9 +47,9 @@ CheckBox {
     contentItem: Text {
         leftPadding: control.indicator.width + control.spacing
         text: control.text
-        color: control.enabled ? control.theme.ink : control.theme.inkMuted
-        font.family: control.theme.fontBody
-        font.pixelSize: control.theme.textSm
+        color: control.enabled ? Theme.ink : Theme.inkMuted
+        font.family: Theme.fontBody
+        font.pixelSize: Theme.textSm
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }

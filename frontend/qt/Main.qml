@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -11,7 +12,6 @@ ApplicationWindow {
     minimumHeight: 640
     visible: true
 
-    readonly property Theme theme: Theme {}
     property var s: ui.state
     readonly property bool table: s.stage === "table"
     readonly property bool live: s.stage === "playback" || s.stage === "recalibrate"
@@ -43,65 +43,13 @@ ApplicationWindow {
         }
     }
 
-    readonly property string badgeText: {
-        if (window.table) return "TABLE SETUP"
-        if (window.terrainMode) return "TERRAIN"
-        if (!window.live) return "REGISTER"
-        if (flowKind === "replay") return "REPLAY"
-        if (flowKind === "recovery") return "RECOVERY"
-        if (flowKind === "recalibrate") return "RECALIBRATE"
-        if (flowKind === "debug") return "DEBUG"
-        return "LIVE"
-    }
-    readonly property color badgeColor: {
-        if (window.table) return theme.inkSecondary
-        if (window.terrainMode) return theme.modeTerrain
-        if (!window.live) return theme.selection
-        if (flowKind === "replay") return theme.modeReplay
-        if (flowKind === "recovery") return theme.modeRecovery
-        if (flowKind === "recalibrate") return theme.modeRecalibrate
-        return theme.modeLive
-    }
-    readonly property color badgeDot: {
-        if (window.table) return theme.selection
-        if (window.terrainMode) return theme.modeTerrainDot
-        if (!window.live) return theme.accentHover
-        if (flowKind === "replay") return theme.modeReplayDot
-        if (flowKind === "recovery") return theme.modeRecoveryDot
-        if (flowKind === "recalibrate") return theme.modeRecalibrateDot
-        return theme.modeLiveDot
-    }
-    readonly property color badgeSoft: {
-        if (window.table) return theme.bgTrack
-        if (window.terrainMode) return theme.modeTerrainSoft
-        if (!window.live) return theme.accentSoft
-        if (flowKind === "replay") return theme.modeReplaySoft
-        if (flowKind === "recovery") return theme.modeRecoverySoft
-        if (flowKind === "recalibrate") return theme.modeRecalibrateSoft
-        return theme.modeLiveSoft
-    }
-    readonly property color badgeBorder: {
-        if (window.table) return theme.borderStrong
-        if (window.terrainMode) return theme.modeTerrainBorder
-        if (!window.live) return theme.accentBorder
-        if (flowKind === "replay") return theme.modeReplayBorder
-        if (flowKind === "recovery") return theme.modeRecoveryBorder
-        if (flowKind === "recalibrate") return theme.modeRecalibrateBorder
-        return theme.modeLiveBorder
-    }
+    readonly property var badgeStyle: Theme.modeStyle(window.table ? "table" : window.terrainMode ? "terrain"
+                                                     : !window.live ? "register" : flowKind)
 
-    title: {
-        if (window.table) return "Match console · Table setup"
-        if (window.terrainMode) return "Match console · Terrain"
-        if (!window.live) return "Match console · Unit registration"
-        if (flowKind === "replay") return "Match console · Replay"
-        if (flowKind === "recovery") return "Match console · Recovery"
-        if (flowKind === "recalibrate") return "Match console · Recalibrate"
-        return "Match console · Live"
-    }
-    color: theme.bgCanvas
-    font.family: theme.fontBody
-    font.pixelSize: theme.textMd
+    title: "Match console · " + badgeStyle.title
+    color: Theme.bgCanvas
+    font.family: Theme.fontBody
+    font.pixelSize: Theme.textMd
     onClosing: ui.close()
 
     ColumnLayout {
@@ -112,13 +60,13 @@ ApplicationWindow {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: 52
-            color: theme.bgHeader
+            color: Theme.bgHeader
 
             Rectangle {
                 anchors.top: parent.top
                 width: parent.width
                 height: 2
-                color: window.badgeDot
+                color: window.badgeStyle.dot
             }
 
             RowLayout {
@@ -132,21 +80,21 @@ ApplicationWindow {
                     implicitWidth: badgeRow.implicitWidth + 16
                     implicitHeight: 26
                     radius: height / 2
-                    color: window.badgeSoft
-                    border.color: window.badgeBorder
+                    color: window.badgeStyle.fill
+                    border.color: window.badgeStyle.border
                     RowLayout {
                         id: badgeRow
                         anchors.centerIn: parent
                         spacing: 6
                         Rectangle {
                             width: 7; height: 7; radius: 4
-                            color: window.badgeDot
+                            color: window.badgeStyle.dot
                         }
                         Text {
-                            text: window.badgeText
-                            color: window.badgeColor
-                            font.family: theme.fontMono
-                            font.pixelSize: theme.textXs
+                            text: window.badgeStyle.text
+                            color: window.badgeStyle.ink
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                             font.letterSpacing: 0.8
                         }
@@ -154,20 +102,11 @@ ApplicationWindow {
                 }
 
                 Text {
-                    text: {
-                        if (window.table) return "Frame the battlefield"
-                        if (window.terrainMode) return "Terrain editor"
-                        if (!window.live) return "Build the starting board"
-                        if (s.offline && flowKind !== "replay") return "Offline result"
-                        if (flowKind === "replay") return "Historical board"
-                        if (flowKind === "recovery") return "Scoped unit recovery"
-                        if (flowKind === "recalibrate") return "Board corner alignment"
-                        if (flowKind === "debug") return "Paused snapshot"
-                        return "Match console"
-                    }
-                    color: theme.ink
-                    font.family: theme.fontDisplay
-                    font.pixelSize: window.width < 980 ? theme.textLg : theme.textXl
+                    text: window.live && s.offline && flowKind !== "replay"
+                          ? "Offline result" : window.badgeStyle.subtitle
+                    color: Theme.ink
+                    font.family: Theme.fontDisplay
+                    font.pixelSize: window.width < 980 ? Theme.textLg : Theme.textXl
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
@@ -176,71 +115,27 @@ ApplicationWindow {
 
                 ConsoleButton {
                     objectName: "themeToggle"
-                    iconKind: theme.dark ? "sun" : "moon"
-                    text: theme.dark ? "Light" : "Dark"
+                    iconKind: Theme.dark ? "sun" : "moon"
+                    text: Theme.dark ? "Light" : "Dark"
                     variant: "ghost"
                     implicitHeight: 30
-                    tooltipText: theme.dark ? "Switch to the light theme" : "Switch to the dark theme"
+                    tooltipText: Theme.dark ? "Switch to the light theme" : "Switch to the dark theme"
                     onClicked: appearance.toggle()
                 }
 
-                // Live / Replay segmented mode switcher
-                Rectangle {
+                SegmentedBar {
                     visible: window.live
-                    implicitWidth: segRow.implicitWidth + 6
-                    implicitHeight: 34
-                    radius: theme.radiusMd
-                    color: theme.bgTrack
-                    border.color: theme.border
-
-                    RowLayout {
-                        id: segRow
-                        anchors.centerIn: parent
-                        spacing: 3
-
-                        Button {
-                            id: liveSeg
-                            implicitHeight: 28
-                            leftPadding: 12; rightPadding: 12
-                            enabled: !flow.state.busy
-                            onClicked: if (window.flowKind !== "live") flow.action("cancel")
-                            background: Rectangle {
-                                radius: theme.radiusSm
-                                color: window.flowKind === "live" ? theme.bgElevated : (liveSeg.hovered ? theme.bgSubtle : "transparent")
-                                border.color: window.flowKind === "live" ? theme.modeLiveBorder : "transparent"
-                            }
-                            contentItem: Text {
-                                text: s.offline ? "Timeline" : "Live"
-                                font.family: theme.fontBody
-                                font.pixelSize: theme.textSm
-                                font.weight: window.flowKind === "live" ? Font.DemiBold : Font.Normal
-                                color: window.flowKind === "live" ? theme.modeLive : theme.inkSecondary
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-
-                        Button {
-                            id: replaySeg
-                            implicitHeight: 28
-                            leftPadding: 12; rightPadding: 12
-                            enabled: !flow.state.busy && window.flowKind !== "debug"
-                            onClicked: if (window.flowKind !== "replay") flow.open("replay")
-                            background: Rectangle {
-                                radius: theme.radiusSm
-                                color: window.flowKind === "replay" ? theme.bgElevated : (replaySeg.hovered ? theme.bgSubtle : "transparent")
-                                border.color: window.flowKind === "replay" ? theme.modeReplayBorder : "transparent"
-                            }
-                            contentItem: Text {
-                                text: s.offline ? "History" : "Replay"
-                                font.family: theme.fontBody
-                                font.pixelSize: theme.textSm
-                                font.weight: window.flowKind === "replay" ? Font.DemiBold : Font.Normal
-                                color: window.flowKind === "replay" ? theme.modeReplay : theme.inkSecondary
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
+                    selectedKey: window.flowKind
+                    enabled: !flow.state.busy
+                    disabledKey: window.flowKind === "debug" ? "replay" : ""
+                    segments: [
+                        { key: "live", label: s.offline ? "Timeline" : "Live" },
+                        { key: "replay", label: s.offline ? "History" : "Replay" }
+                    ]
+                    onActivated: key => {
+                        if (key === window.flowKind) return
+                        if (key === "live") flow.action("cancel")
+                        else flow.open("replay")
                     }
                 }
 
@@ -265,7 +160,7 @@ ApplicationWindow {
                     Layout.preferredHeight: 22
                     Layout.leftMargin: 4
                     Layout.rightMargin: 4
-                    color: theme.border
+                    color: Theme.border
                 }
                 ConsoleButton {
                     objectName: "resetMatch"
@@ -304,7 +199,7 @@ ApplicationWindow {
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: 1
-                color: theme.border
+                color: Theme.border
             }
         }
 
@@ -320,9 +215,9 @@ ApplicationWindow {
                 visible: !window.table && !window.live && !window.terrainMode
                 Layout.fillWidth: true
                 implicitHeight: regFlow.implicitHeight + 14
-                radius: theme.radiusLg
-                color: theme.bgSurface
-                border.color: theme.border
+                radius: Theme.radiusLg
+                color: Theme.bgSurface
+                border.color: Theme.border
 
                 RowLayout {
                     anchors.fill: parent
@@ -337,62 +232,12 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         spacing: 7
 
-                        // Segmented Points | Assign mode switcher
-                        Rectangle {
-                            implicitWidth: regModeSeg.implicitWidth + 6
-                            implicitHeight: 32
-                            radius: theme.radiusMd
-                            color: theme.bgTrack
-                            border.color: theme.border
-
-                            RowLayout {
-                                id: regModeSeg
-                                anchors.centerIn: parent
-                                spacing: 3
-
-                                Button {
-                                    id: pointsSeg
-                                    implicitHeight: 26
-                                    leftPadding: 11; rightPadding: 11
-                                    enabled: s.editable
-                                    onClicked: ui.setMode("Points")
-                                    background: Rectangle {
-                                        radius: theme.radiusSm
-                                        color: s.mode === "Points" ? theme.accent : (pointsSeg.hovered ? theme.bgSubtle : "transparent")
-                                    }
-                                    contentItem: Text {
-                                        text: "Points"
-                                        font.family: theme.fontBody
-                                        font.pixelSize: theme.textSm
-                                        font.weight: s.mode === "Points" ? Font.DemiBold : Font.Normal
-                                        color: s.mode === "Points" ? theme.inkOnAccent : theme.inkSecondary
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        opacity: pointsSeg.enabled ? 1 : 0.42
-                                    }
-                                }
-                                Button {
-                                    id: assignSeg
-                                    implicitHeight: 26
-                                    leftPadding: 11; rightPadding: 11
-                                    enabled: s.editable
-                                    onClicked: ui.setMode("Assign")
-                                    background: Rectangle {
-                                        radius: theme.radiusSm
-                                        color: s.mode === "Assign" ? theme.accent : (assignSeg.hovered ? theme.bgSubtle : "transparent")
-                                    }
-                                    contentItem: Text {
-                                        text: "Assign"
-                                        font.family: theme.fontBody
-                                        font.pixelSize: theme.textSm
-                                        font.weight: s.mode === "Assign" ? Font.DemiBold : Font.Normal
-                                        color: s.mode === "Assign" ? theme.inkOnAccent : theme.inkSecondary
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        opacity: assignSeg.enabled ? 1 : 0.42
-                                    }
-                                }
-                            }
+                        SegmentedBar {
+                            variant: "registration"
+                            selectedKey: s.mode
+                            enabled: s.editable
+                            segments: [{ key: "Points", label: "Points" }, { key: "Assign", label: "Assign" }]
+                            onActivated: key => ui.setMode(key)
                         }
 
                         ConsoleButton {
@@ -428,7 +273,7 @@ ApplicationWindow {
                             onClicked: ui.setMode("Front")
                         }
 
-                        Rectangle { width: 1; height: 22; color: theme.borderSoft }
+                        Rectangle { width: 1; height: 22; color: Theme.borderSoft }
 
                         ConsoleButton {
                             objectName: "openTerrain"
@@ -451,7 +296,7 @@ ApplicationWindow {
                             onClicked: terrainDialogs.openUndoConfirm()
                         }
 
-                        Rectangle { width: 1; height: 22; color: theme.borderSoft }
+                        Rectangle { width: 1; height: 22; color: Theme.borderSoft }
 
                         OverlayToggles {
                             uiState: s
@@ -462,8 +307,8 @@ ApplicationWindow {
                     Text {
                         visible: window.width >= 1040
                         color: (s.replacingBound && (s.mode === "Rectangle" || s.mode === "Quad" || s.mode === "Points"))
-                               ? theme.warning : theme.inkMuted
-                        font.pixelSize: theme.textXs
+                               ? Theme.warning : Theme.inkMuted
+                        font.pixelSize: Theme.textXs
                         font.weight: (s.replacingBound && (s.mode === "Rectangle" || s.mode === "Quad" || s.mode === "Points"))
                                      ? Font.DemiBold : Font.Normal
                         text: s.mode === "Front" ? "Click the front edge of the selected tray."
@@ -485,16 +330,16 @@ ApplicationWindow {
                 visible: window.terrainMode
                 Layout.fillWidth: true
                 implicitHeight: regTerrainCol.implicitHeight + 14
-                radius: theme.radiusLg
-                color: theme.bgSurface
-                border.color: theme.modeTerrainBorder
+                radius: Theme.radiusLg
+                color: Theme.bgSurface
+                border.color: Theme.modeTerrainBorder
                 clip: true
 
                 Rectangle {
                     width: 3
                     height: parent.height
                     anchors.left: parent.left
-                    color: theme.modeTerrainDot
+                    color: Theme.modeTerrainDot
                 }
 
                 ColumnLayout {
@@ -534,17 +379,17 @@ ApplicationWindow {
                             Rectangle {
                                 implicitWidth: regTerCntTxt.implicitWidth + 16
                                 implicitHeight: 32
-                                radius: theme.radiusSm
-                                color: theme.modeTerrainSoft
-                                border.color: theme.modeTerrainBorder
+                                radius: Theme.radiusSm
+                                color: Theme.modeTerrainSoft
+                                border.color: Theme.modeTerrainBorder
                                 Text {
                                     id: regTerCntTxt
                                     anchors.centerIn: parent
                                     text: flow.state.terrainTool === "Polygon" ? "Vertices · " + flow.state.pointCount
                                           : "Points · " + flow.state.terrainPromptCount
-                                    color: theme.modeTerrain
-                                    font.family: theme.fontMono
-                                    font.pixelSize: theme.textXs
+                                    color: Theme.modeTerrain
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: Theme.textXs
                                     font.weight: Font.DemiBold
                                 }
                             }
@@ -575,7 +420,7 @@ ApplicationWindow {
                                 onClicked: terrainDialogs.openUndoConfirm()
                             }
 
-                            Rectangle { width: 1; height: 22; color: theme.borderSoft }
+                            Rectangle { width: 1; height: 22; color: Theme.borderSoft }
 
                             OverlayToggles {
                                 uiState: s
@@ -595,8 +440,8 @@ ApplicationWindow {
                     Text {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        color: theme.inkSecondary
-                        font.pixelSize: theme.textXs
+                        color: Theme.inkSecondary
+                        font.pixelSize: Theme.textXs
                         text: flow.state.terrainNote + (flow.state.terrainTool === "Polygon" && !flow.state.canUseTerrainSam
                               ? " " + flow.state.terrainSamHint : "")
                     }
@@ -626,10 +471,10 @@ ApplicationWindow {
                         id: stageBox
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        color: theme.bgStage
-                        radius: theme.radiusLg
+                        color: Theme.bgStage
+                        radius: Theme.radiusLg
                         border.width: 1
-                        border.color: (window.terrainMode || (window.live && window.flowKind !== "live")) ? window.badgeBorder : theme.border
+                        border.color: (window.terrainMode || (window.live && window.flowKind !== "live")) ? window.badgeStyle.border : Theme.border
                         clip: true
 
                         readonly property real imgAspect: (s.imageWidth > 0 && s.imageHeight > 0) ? (s.imageWidth / s.imageHeight) : (16.0 / 9.0)
@@ -765,9 +610,9 @@ ApplicationWindow {
                                     width: Math.abs(boardPointer.startX - boardPointer.dragX)
                                     height: Math.abs(boardPointer.startY - boardPointer.dragY)
                                     color: boardPointer.rectForRecovery
-                                           ? Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.18)
-                                           : Qt.rgba(theme.selection.r, theme.selection.g, theme.selection.b, 0.16)
-                                    border.color: boardPointer.rectForRecovery ? theme.warning : theme.selection
+                                           ? Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.18)
+                                           : Qt.rgba(Theme.selection.r, Theme.selection.g, Theme.selection.b, 0.16)
+                                    border.color: boardPointer.rectForRecovery ? Theme.warning : Theme.selection
                                     border.width: 2
                                     z: 2
                                 }
@@ -784,8 +629,8 @@ ApplicationWindow {
                                     width: 9
                                     height: 9
                                     radius: width / 2
-                                    color: window.recoveryQuadMode ? theme.warning : theme.selection
-                                    border.color: theme.bgTrack
+                                    color: window.recoveryQuadMode ? Theme.warning : Theme.selection
+                                    border.color: Theme.bgTrack
                                     z: 2
                                 }
                             }
@@ -799,7 +644,7 @@ ApplicationWindow {
                                 onExited: flow.clearRecoveryHover()
                                 onDropped: drop => {
                                     flow.dropUnit(drop.source.unitId, drop.x / surface.scaleX, drop.y / surface.scaleY,
-                                                  surface.imageRevision(), drop.source.candidateGeneration)
+                                                  drop.source.candidateGeneration)
                                     drop.acceptProposedAction()
                                 }
                             }
@@ -826,8 +671,8 @@ ApplicationWindow {
                                 visible: Boolean(s.labels) && !window.table && (!window.live || window.flowKind === "live" || window.flowKind === "recovery" || window.flowKind === "debug" || window.flowKind === "replay")
                                 badges: ui.badges
                                 hoverObjectId: s.editable ? (s.hoverObjectId || -1) : -1
-                                selectedUnitId: window.live && window.flowKind === "live" ? (s.console.unitId || "") : ""
-                                targetUnitId: window.live && window.flowKind === "live" ? (s.console.targetId || "") : ""
+                                selectedUnitId: window.live && window.flowKind === "live" ? (ui.console.unitId || "") : ""
+                                targetUnitId: window.live && window.flowKind === "live" ? (ui.console.targetId || "") : ""
                                 selectedTerrainId: (!window.table && !window.live) ? (flow.state.selectedTerrainId || "") : ""
                             }
                         }
@@ -867,8 +712,8 @@ ApplicationWindow {
                             anchors.bottom: parent.bottom
                             anchors.right: parent.right
                             anchors.rightMargin: stageBox.sideReserve
-                            visible: window.live && window.flowKind === "live" && s.console.query.showDistance
-                            query: s.console.query
+                            visible: window.live && window.flowKind === "live" && ui.console.query.showDistance
+                            query: ui.console.query
                             z: 3
                             imageRect: Qt.rect(surface.x, surface.y, surface.width, surface.height)
                         }
@@ -883,8 +728,8 @@ ApplicationWindow {
                             anchors.bottomMargin: 5
                             anchors.rightMargin: 8
                             width: window.liveSideWidth + 3
-                            radius: theme.radiusLg + 1
-                            color: theme.bgShadow
+                            radius: Theme.radiusLg + 1
+                            color: Theme.bgShadow
                             z: 4
                         }
 
@@ -910,7 +755,7 @@ ApplicationWindow {
                             width: window.liveSideWidth
                             z: 5
                             viewData: ui.uncertainty
-                            selectedUnit: s.console.unitId
+                            selectedUnit: ui.console.unitId
                             onInspectRequested: unitId => ui.inspectUnit(unitId)
                             onRecoverRequested: unitId => flow.open("recover", unitId)
                             onRemoveRequested: (unitId, generation) => ui.removeUnit(unitId, generation)
@@ -923,9 +768,9 @@ ApplicationWindow {
                         visible: window.table
                         Layout.fillWidth: true
                         implicitHeight: tableCardCol.implicitHeight + 24
-                        radius: theme.radiusLg
-                        color: theme.bgSurface
-                        border.color: theme.border
+                        radius: Theme.radiusLg
+                        color: Theme.bgSurface
+                        border.color: Theme.border
 
                         ColumnLayout {
                             id: tableCardCol
@@ -940,15 +785,15 @@ ApplicationWindow {
                                     implicitWidth: stepChip.implicitWidth + 14
                                     implicitHeight: 22
                                     radius: height / 2
-                                    color: theme.accentSoft
-                                    border.color: theme.accentBorder
+                                    color: Theme.accentSoft
+                                    border.color: Theme.accentBorder
                                     Text {
                                         id: stepChip
                                         anchors.centerIn: parent
                                         text: s.tableMode === "dimensions" ? "STEP 2 / 2" : "STEP 1 / 2"
-                                        color: theme.selection
-                                        font.family: theme.fontMono
-                                        font.pixelSize: theme.textXs
+                                        color: Theme.selection
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: Theme.textXs
                                         font.weight: Font.DemiBold
                                     }
                                 }
@@ -957,9 +802,9 @@ ApplicationWindow {
                                           : s.tableMode === "detecting" ? "Finding table corners…"
                                           : s.tableMode === "manual" ? "Mark four table corners · " + s.cornerCount + " / 4"
                                           : "Are the table corners aligned?"
-                                    color: theme.ink
-                                    font.family: theme.fontDisplay
-                                    font.pixelSize: theme.textLg
+                                    color: Theme.ink
+                                    font.family: Theme.fontDisplay
+                                    font.pixelSize: Theme.textLg
                                     font.weight: Font.DemiBold
                                     Layout.fillWidth: true
                                 }
@@ -967,8 +812,8 @@ ApplicationWindow {
                                     visible: window.width >= 940
                                     text: s.tableMode === "dimensions" ? "Entered dimensions scale millimetre measurements."
                                           : "Keep TL / TR / BR / BL on the physical table corners."
-                                    color: theme.inkMuted
-                                    font.pixelSize: theme.textXs
+                                    color: Theme.inkMuted
+                                    font.pixelSize: Theme.textXs
                                 }
                             }
 
@@ -1000,10 +845,9 @@ ApplicationWindow {
                                 spacing: 10
                                 Column {
                                     spacing: 4
-                                    Text { text: "Length · TL → TR (in)"; color: theme.inkSecondary; font.pixelSize: theme.textXs; font.weight: Font.DemiBold }
+                                    Text { text: "Length · TL → TR (in)"; color: Theme.inkSecondary; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold }
                                     ConsoleTextField {
-                                        fieldTheme: theme
-                                        unfocusedBorder: theme.borderStrong
+                                        unfocusedBorder: Theme.borderStrong
                                         id: tableWidth
                                         objectName: "tableWidth"
                                         width: 150
@@ -1016,10 +860,9 @@ ApplicationWindow {
                                 }
                                 Column {
                                     spacing: 4
-                                    Text { text: "Width · TL → BL (in)"; color: theme.inkSecondary; font.pixelSize: theme.textXs; font.weight: Font.DemiBold }
+                                    Text { text: "Width · TL → BL (in)"; color: Theme.inkSecondary; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold }
                                     ConsoleTextField {
-                                        fieldTheme: theme
-                                        unfocusedBorder: theme.borderStrong
+                                        unfocusedBorder: Theme.borderStrong
                                         id: tableDepth
                                         objectName: "tableDepth"
                                         width: 150
@@ -1084,13 +927,13 @@ ApplicationWindow {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: statusColumn.implicitHeight + 12
-            color: theme.bgFooter
+            color: Theme.bgFooter
 
             Rectangle {
                 anchors.top: parent.top
                 width: parent.width
                 height: 1
-                color: theme.border
+                color: Theme.border
             }
 
             ColumnLayout {
@@ -1110,12 +953,12 @@ ApplicationWindow {
 
                     Rectangle {
                         width: 7; height: 7; radius: 4
-                        color: s.ready ? theme.success : s.loading ? theme.selection : theme.modeRecovery
+                        color: s.ready ? Theme.success : s.loading ? Theme.selection : Theme.modeRecovery
                     }
                     Text {
                         text: s.modelLabel
-                        color: s.ready ? theme.success : s.loading ? theme.selection : theme.modeRecovery
-                        font.pixelSize: theme.textSm
+                        color: s.ready ? Theme.success : s.loading ? Theme.selection : Theme.modeRecovery
+                        font.pixelSize: Theme.textSm
                         font.weight: Font.DemiBold
                     }
                     ProgressBar {
@@ -1127,15 +970,15 @@ ApplicationWindow {
                     Text {
                         visible: (s.note || "").length > 0
                         text: "·"
-                        color: theme.inkMuted
-                        font.pixelSize: theme.textXs
+                        color: Theme.inkMuted
+                        font.pixelSize: Theme.textXs
                     }
                     Text {
                         objectName: "statusNote"
                         visible: (s.note || "").length > 0
                         text: s.note
-                        color: s.noticeError ? theme.warning : theme.inkSecondary
-                        font.pixelSize: theme.textXs
+                        color: s.noticeError ? Theme.warning : Theme.inkSecondary
+                        font.pixelSize: Theme.textXs
                         font.weight: s.noticeError ? Font.DemiBold : Font.Normal
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -1152,13 +995,13 @@ ApplicationWindow {
                         spacing: 6
                         Rectangle {
                             width: 6; height: 6; radius: 3
-                            color: theme.selection
+                            color: Theme.selection
                         }
                         Text {
                             text: ui.console.unitId
-                            color: theme.ink
-                            font.family: theme.fontMono
-                            font.pixelSize: theme.textXs
+                            color: Theme.ink
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                         }
                         ConsoleButton {
@@ -1168,16 +1011,16 @@ ApplicationWindow {
                             implicitHeight: 22
                             leftPadding: 8
                             rightPadding: 8
-                            cornerRadius: theme.radiusSm
+                            cornerRadius: Theme.radiusSm
                             tooltipText: "Clear selection (Esc)"
                             onClicked: ui.clearSelection()
                         }
                     }
                     Text {
                         text: "Src " + s.sourceTime + "s · Mask " + s.observationTime + "s · Geom " + s.geometryTime + "s"
-                        color: theme.inkMuted
-                        font.family: theme.fontMono
-                        font.pixelSize: theme.textXs
+                        color: Theme.inkMuted
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.textXs
                     }
                 }
 
@@ -1185,8 +1028,8 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     visible: s.historyWarning.length > 0
                     text: s.historyWarning
-                    color: theme.modeRecovery
-                    font.pixelSize: theme.textXs
+                    color: Theme.modeRecovery
+                    font.pixelSize: Theme.textXs
                     font.weight: Font.DemiBold
                     wrapMode: Text.WordWrap
                 }
@@ -1209,35 +1052,14 @@ ApplicationWindow {
         nameFilters: ["Army lists (*.pdf *.json)", "PDF (*.pdf)", "JSON (*.json)"]
         onAccepted: ui.importList(selectedFile, side)
     }
-    Dialog {
+    ModalDialog {
         id: resetDialog
         anchors.centerIn: parent
-        modal: true
         title: "Start a new registration?"
-        Overlay.modal: Rectangle { color: theme.scrim }
-        background: Rectangle {
-            color: theme.bgSurface
-            radius: theme.radiusLg
-            border.color: theme.borderStrong
-        }
-        header: Rectangle {
-            implicitHeight: 44
-            color: "transparent"
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.left: parent.left
-                anchors.leftMargin: 18
-                text: resetDialog.title
-                color: theme.ink
-                font.family: theme.fontDisplay
-                font.pixelSize: theme.textLg
-                font.weight: Font.DemiBold
-            }
-        }
         Label {
             text: "Current drafts will be cleared. Saved references are kept."
-            color: theme.inkSecondary
-            font.pixelSize: theme.textSm
+            color: Theme.inkSecondary
+            font.pixelSize: Theme.textSm
         }
         footer: Rectangle {
             implicitHeight: 54
@@ -1300,9 +1122,9 @@ ApplicationWindow {
                  && (Boolean(flow.state.terrainInfoOpen) || Boolean(flow.state.selectedTerrainId))
         onActivated: flow.state.terrainInfoOpen ? flow.closeTerrainInfo() : flow.clearTerrainSelection()
     }
-    Shortcut { sequence: "D"; enabled: window.live && window.flowKind === "live" && s.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("distance") }
-    Shortcut { sequence: "L"; enabled: !s.offline && window.live && window.flowKind === "live" && s.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("los") }
-    Shortcut { sequence: "V"; enabled: !s.offline && window.live && window.flowKind === "live" && s.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("move") }
+    Shortcut { sequence: "D"; enabled: window.live && window.flowKind === "live" && ui.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("distance") }
+    Shortcut { sequence: "L"; enabled: !s.offline && window.live && window.flowKind === "live" && ui.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("los") }
+    Shortcut { sequence: "V"; enabled: !s.offline && window.live && window.flowKind === "live" && ui.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("move") }
     Shortcut { sequences: ["Left", "A"]; enabled: window.flowKind === "replay" && !window.modalOpen && !window.textInputActive; onActivated: flow.action("previous") }
     Shortcut { sequences: ["Right", "D"]; enabled: window.flowKind === "replay" && !window.modalOpen && !window.textInputActive; onActivated: flow.action("next") }
     Shortcut { sequences: [StandardKey.Undo]; enabled: window.recoveryQuadMode && !window.modalOpen && !window.textInputActive; onActivated: flow.undoRecoveryVertex() }

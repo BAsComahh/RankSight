@@ -19,10 +19,10 @@ def video_parser(description):
     parser.add_argument("--preview-width", type=int, default=960, help="Preview width; prompts and masks use full rectified-frame coordinates")
     parser.add_argument("--device", help="Torch device; automatically choose the GPU with the most memory")
     parser.add_argument("--segmentor", default="facebook/sam3", help="SAM3 checkpoint or model ID for initial segmentation")
-    parser.add_argument("--tracker", choices=("sam3", "cutie", "edgetam"), default=DEFAULT_TRACKER,
-                        help=f"Video propagation backend (default: {DEFAULT_TRACKER}); first-frame registration always uses SAM3")
-    parser.add_argument("--tracker-model", help="Optional local checkpoint or HF model ID for the selected candidate")
-    parser.add_argument("--tracker-cache", type=Path, help="Candidate model cache root (default: outputs/model_cache)")
+    parser.add_argument("--tracker", choices=(DEFAULT_TRACKER,), default=DEFAULT_TRACKER,
+                        help="EdgeTAM video propagation (compatibility flag)")
+    parser.add_argument("--tracker-model", help="Optional local checkpoint or HF model ID for EdgeTAM")
+    parser.add_argument("--tracker-cache", type=Path, help="EdgeTAM model cache root (default: outputs/model_cache)")
     parser.add_argument("--profile", action="store_true", help="Synchronize GPU phase timing; may add profiling overhead")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     return parser
@@ -31,7 +31,6 @@ def video_parser(description):
 def match_options(args):
     values = vars(args).copy()
     values["model_id"] = values.pop("segmentor")
-    values["tray_search"] = "adaptive"
     values.pop("video")
     values.pop("preview_width")
     return values

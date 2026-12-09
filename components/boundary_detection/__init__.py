@@ -1,1 +1,1 @@
-"""Battlefield boundary detection experiments."""
+"""Battlefield boundary detection and tray fitting."""

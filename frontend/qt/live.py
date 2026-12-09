@@ -2,6 +2,8 @@
 import cv2
 import numpy as np
 
+from .profile_form import combat_stats
+
 from frontend.presentation import unit_removed
 from components.homography import transform_points
 
@@ -93,7 +95,7 @@ class LiveSelection:
         eff_w = max(1.0, vw / scale)
         eff_h = max(1.0, vh / scale)
         card_px_h = 162.0
-        uid = state.units.bindings.get(selected_obj) if getattr(state, "units", None) is not None else None
+        uid = state.units.bindings.get(selected_obj)
         if uid is not None and uid in state.units.units:
             unit = state.units.units[uid]
             catalog = state.units.types.get(unit["type_id"], {})
@@ -374,9 +376,6 @@ class LiveSelection:
         unit = state.units.units.get(self.unit_id)
         catalog = state.units.types.get(unit["type_id"], {}) if unit else {}
         profile = {**catalog.get("attributes", {}), **unit["attributes"]} if unit else {}
-        text = lambda value: "—" if value is None else str(value)
-        speed = profile.get("speed_in")
-        speed_text = "—" if speed is None else f"{speed:g}″"
         name = catalog.get("unit_name") or catalog.get("name") or ""
         classification = catalog.get("classification") or catalog.get("formation") or ""
         if classification == name:
@@ -386,16 +385,9 @@ class LiveSelection:
         status_tags = [tag for tag, flag in (("Engaged", profile.get("engaged")), ("Wavering", profile.get("wavering"))) if flag]
         special_rules = profile.get("special_rules") or ()
         rules_summary = ", ".join(str(rule) for rule in special_rules if str(rule).strip())
-        stats = [
-            dict(label="Sp", value=speed_text, objectName="unitSpeed"),
-            dict(label="Me", value=text(profile.get("melee")), objectName=""),
-            dict(label="Sh", value=text(profile.get("shooting")), objectName=""),
-            dict(label="De", value=text(profile.get("defence")), objectName=""),
-            dict(label="US", value=text(profile.get("unit_strength")), objectName=""),
-            dict(label="Att", value=text(profile.get("attacks")), objectName=""),
-            dict(label="Ne", value=text(profile.get("nerve")), objectName=""),
-            dict(label="Ht", value=text(profile.get("height")), objectName=""),
-        ]
+        stats = combat_stats(profile)
+        for row in stats:
+            row["objectName"] = "unitSpeed" if row["label"] == "Sp" else ""
         center = self.center(state, obj) if obj is not None else None
         unavailable = self.unavailable(state, self.unit_id) if self.unit_id else "Select a unit on the board."
         side = catalog.get("list_id", "A") if unit else ""
@@ -414,7 +406,6 @@ class LiveSelection:
         return dict(selected=unit is not None, unitId=self.unit_id or "", targetId=self.target_id or "",
                     side=side, name=name, classification=classification, pointsText=points_text,
                     statusTags=status_tags, stats=stats, rulesSummary=rules_summary,
-                    speed=speed_text,
                     tool=self.tool, order=self.order,
                     anchorX=self.anchor[0], anchorY=self.anchor[1],
                     cardX=self.card_anchor[0], cardY=self.card_anchor[1],

@@ -2,7 +2,7 @@
 
 `VideoPredictor(profile=True)` 可同步 GPU 分段计时，返回 `timings_seconds` 中的预处理、模型调用和 mask 后处理／回传时间；正常模式不额外同步，此时 `model_call` 可能只包含异步提交，不能单独解释为 GPU 推理时延。对象存在原始 `object_score_logits` 按 `object_ids` 返回；不是身份正确概率。工作线程另外记录完整 SAM 操作、托盘和总耗时，不再把托盘耗时全部标作 SAM。
 
-`initialize(frame, object_ids, masks, source_frame=...)` 使用本机 Transformers 5.18.0 官方 `init_video_session` 和 `add_inputs_to_inference_session(input_masks=...)`，为重新标定后的图像建立新会话。应用在独立的 predictor 副本上调用，复用模型／processor，成功后替换旧会话；不变换旧时序记忆，也不重新开放播放后的点击修改。已使用实际 processor/session 和替身模型检查 API，尚未以真实 SAM3 权重完成重新标定视频回归。官方依据：[Meta 跟踪器](https://github.com/facebookresearch/sam3/blob/main/sam3/model/sam3_tracking_predictor.py)、[HF 视频接口](https://huggingface.co/docs/transformers/model_doc/sam3_tracker_video)。
+Transformers 5.18.0 的 `init_video_session` 与 `add_inputs_to_inference_session` 为首帧注册、U14 地形点提示和人工恢复点提示建立会话。人工恢复以 `clone_detached()` 复用权重并隔离状态，候选 mask 由 EdgeTAM 继续传播。B08 的新会话由 EdgeTAM 接收重投影后的 mask 初始化。依据见 [Meta 跟踪器](https://github.com/facebookresearch/sam3/blob/main/sam3/model/sam3_tracking_predictor.py) · [HF 视频接口](https://huggingface.co/docs/transformers/model_doc/sam3_tracker_video)。
 
 前端 `--profile` 把各任务及错误记录到新的 `outputs/tracking_comparison/sam_.../`，目录在终端显示；不保存提示点、图像或中间 reference。原 session、FP32 和 CPU state 策略保持当前基准配置。RX 7900 XT 真实权重及实际视频短测已验证接入与日志输出，尚未进行公平性能或身份准确率评测，证据范围见 [项目设计记录](../../../项目思路.md)。
 

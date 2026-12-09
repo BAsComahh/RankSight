@@ -1,4 +1,4 @@
-"""Manually supplied rule inputs and directed-facing estimates, independent of SAM."""
+"""Manually supplied rule inputs including initial front marks, independent of SAM."""
 
 from copy import deepcopy
 
@@ -17,7 +17,7 @@ class RuleState:
     def __init__(self):
         self.fronts = {}
         self.terrain = []
-        self.track_facing = True
+        self.track_facing = False
 
     @staticmethod
     def _source_ray(front, corners, edge, source_to_plane):
@@ -43,50 +43,9 @@ class RuleState:
                                   "frame_index": frame_index, "source": "manual"}
         self._source_ray(self.fronts[object_id], corners, edge, source_to_plane)
 
-    def observe(self, prediction, frame_index, *, source_to_plane=None, calibration_version=None, bindings=None):
-        if not self.track_facing:
-            return
-        unavailable = set(prediction.get("unavailable_ids", [])) | set(prediction.get("inactive_ids", []))
-        appearances = prediction.get("facing_results", {})
-        for object_id in set(self.fronts) | set(appearances):
-            if object_id in unavailable:
-                if object_id in appearances:
-                    self.fronts.pop(object_id, None)
-                continue
-            tray = prediction.get("trays", {}).get(object_id)
-            if tray is None:
-                if object_id in appearances:
-                    self.fronts.pop(object_id, None)
-                continue
-            appearance = appearances.get(object_id)
-            if appearance is not None:
-                valid = (appearance.get("frame_index") == frame_index
-                         and (calibration_version is None or appearance.get("calibration_version") == calibration_version)
-                         and (bindings is None or appearance.get("unit_id") == bindings.get(object_id)))
-                if not valid:
-                    continue
-                edge = appearance.get("edge")
-                if appearance.get("status") not in ("selected", "estimated") or type(edge) is not int or not 0 <= edge < 4:
-                    self.fronts.pop(object_id, None)
-                    continue
-                self.fronts[object_id] = {"angle_deg": float(edge_headings(tray["corners_plane"])[edge]),
-                                          "parity": edge % 2, "frame_index": frame_index,
-                                          "source": ("dvmnet_rectangle_edge" if appearance["status"] == "selected" else
-                                                     "estimated_by_rectangle_continuity"), "appearance": deepcopy(appearance)}
-                self._source_ray(self.fronts[object_id], np.asarray(tray["corners_plane"]), edge, source_to_plane)
-                continue
-            front = self.fronts[object_id]
-            angles = edge_headings(tray["corners_plane"])
-            options = range(4) if front["parity"] is None else [front["parity"], front["parity"] + 2]
-            reference = self._angle(front, source_to_plane)
-            edge = min(options, key=lambda i: abs((angles[i] - reference + 180) % 360 - 180))
-            source = front["source"] if front["frame_index"] == frame_index else "estimated_by_rectangle_continuity"
-            front.update(angle_deg=float(angles[edge]), parity=edge % 2, frame_index=frame_index, source=source)
-            self._source_ray(front, np.asarray(tray["corners_plane"]), edge, source_to_plane)
-
     def scene(self, roster, prediction, image_to_plane, board_size_mm, metadata, *, source_to_plane=None):
         if image_to_plane is None or board_size_mm is None:
-            raise ValueError("Set real board dimensions (--board-size-in W D), or load metric calibration.")
+            raise ValueError("Confirm the table and its board dimensions.")
         if roster is None or prediction is None:
             raise ValueError("Register unit masks and bind their types first.")
         units, warnings, missing = [], [], []
@@ -143,5 +102,5 @@ class RuleState:
     def snapshot(self):
         return {"ruleset": "kow4-mini", "fronts": deepcopy(self.fronts), "terrain": deepcopy(self.terrain),
                 "facing_tracking_enabled": self.track_facing,
-                "facing_assumption": ("Rectangle continuity assumes associated axes and small inter-observation turns; square bases add ambiguity. Optional foreground checks trigger DVMNet recovery; direction-only failures retain an Estimated front."
+                "facing_assumption": ("Rectangle continuity assumes associated axes and small inter-observation turns; square bases add ambiguity."
                                       if self.track_facing else "Directed facing tracking disabled; initial registration evidence only.")}

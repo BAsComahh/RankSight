@@ -7,6 +7,7 @@ from time import perf_counter
 import cv2
 import numpy as np
 from components.video_io import VideoSource
+from components.tracking.edgetam import validate_memory_gate_mode
 from components.tracking.recovery import validate_overlap_limit
 from components.tracking.status import validate_disappearance_seconds
 from components.motion_history import MotionRecorder
@@ -19,14 +20,14 @@ from .terrain_prompt import TerrainPrompt
 from .contracts import CommandReceipt
 from .diagnostics import open_fault_log, close_fault_log, write_runtime_diagnostics
 from .task_worker import TaskWorker
-from .tray_worker import TrayWorker
+from .tray_worker import TrayWorker, build_tray_context
 from .tray_core_guard import TrayCoreLedger
 from .static_unit_gate import StaticUnitLedger, validate_static_reuse_neighbor_mode
 
 class MatchSession:
     def __init__(self, video, data, *, sample, model_id="facebook/sam3", device=None, start=0, seconds=None,
                  inference_fps=config.DEFAULT_INFERENCE_FPS, output_dir=None,
-                 profile=False, timing_dir=None, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER,
+                 profile=False, timing_dir=None, tracker=config.DEFAULT_TRACKER,
                  tracker_model=None, tracker_cache=None, offline_sampling=False, offline_resume_frame=None,
                  checkpoint_models=False, memory_gate_mode="nominal",
                  auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
@@ -34,8 +35,10 @@ class MatchSession:
                  tray_core_guard_enabled=None, static_unit_reuse_enabled=None,
                  static_reuse_heartbeat_interval=config.STATIC_REUSE_HEARTBEAT_INTERVAL,
                  static_reuse_neighbor_mode=config.STATIC_REUSE_NEIGHBOR_MODE, profile_stages=False):
+        if tracker != config.DEFAULT_TRACKER:
+            raise ValueError("tracker must be edgetam")
         self.automatic_recovery = create_automatic_recovery(self, auto_recovery_retry_delays, review_candidate_ttl,
-                                                         dormant_stop_propagation=dormant_stop_propagation, tracker=tracker)
+                                                         dormant_stop_propagation=dormant_stop_propagation)
         self.experimental_recovery = self.automatic_recovery.policy is not None
         if seconds is not None and (seconds <= 0 or not np.isfinite(seconds)):
             raise ValueError("seconds must be positive")
@@ -43,16 +46,14 @@ class MatchSession:
             raise ValueError("inference-fps must be positive")
         self.disappearance_seconds = validate_disappearance_seconds(config.TRACKING_DISAPPEARANCE_SECONDS)
         self.auto_recovery_overlap = validate_overlap_limit(auto_recovery_overlap)
+        validate_memory_gate_mode(memory_gate_mode)
         self.data = data
         self.offline_sampling = offline_sampling
         self.tray_core_guard = TrayCoreLedger()
         self.tray_core_guard_enabled = (config.EDGETAM_TRAY_CORE_GUARD_ENABLED and not offline_sampling
                                         if tray_core_guard_enabled is None else tray_core_guard_enabled)
         if static_unit_reuse_enabled is None:
-            static_unit_reuse_enabled = (config.STATIC_UNIT_REUSE_ENABLED and not offline_sampling
-                                         and tracker == "edgetam")
-        if (static_unit_reuse_enabled or profile_stages) and tracker != "edgetam":
-            raise ValueError("Static unit reuse and stage profiling require EdgeTAM")
+            static_unit_reuse_enabled = config.STATIC_UNIT_REUSE_ENABLED and not offline_sampling
         self.static_unit_reuse_enabled = static_unit_reuse_enabled
         self.static_reuse_heartbeat_interval = static_reuse_heartbeat_interval
         neighbor_mode = validate_static_reuse_neighbor_mode(static_reuse_neighbor_mode)
@@ -60,12 +61,11 @@ class MatchSession:
                              if static_unit_reuse_enabled else None)
         self.profile_stages = profile_stages
         self._offline_pending_frame = False
-        self.data.rules.track_facing = config.FACING_TRACKING_ENABLED
         self.data.motion_recorder = MotionRecorder(**config.MOTION_PARAMETERS)
         self.output_dir = Path(output_dir) if output_dir is not None else config.DEFAULT_OUTPUT_DIR
         self._fault_file = open_fault_log(self.output_dir)
-        self.worker = TaskWorker(model_id, device, profile=profile, timing_dir=timing_dir, tray_search=tray_search,
-                                 tracker=tracker, tracker_model=tracker_model, tracker_cache=tracker_cache,
+        self.worker = TaskWorker(model_id, device, profile=profile, timing_dir=timing_dir,
+                                 tracker_model=tracker_model, tracker_cache=tracker_cache,
                                  memory_gate_mode=memory_gate_mode, auto_recovery_overlap=self.auto_recovery_overlap,
                                  recovery_policy=self.automatic_recovery.policy, dormant_stop_propagation=dormant_stop_propagation,
                                  dormant_snapshot=self.automatic_recovery.dormant_object_ids if dormant_stop_propagation else None,
@@ -78,7 +78,7 @@ class MatchSession:
                 static_reuse_neighbor_mode=neighbor_mode, profile_stages=profile_stages)
             self.worker._publish_run()
         self.trays = TrayWorker(
-            tray_search, self.worker.tray_stability,
+            self.worker.tray_stability,
             on_drop=self._retire_static_geometry if self.static_units is not None else None,
         )
         self.source = None
@@ -153,15 +153,29 @@ class MatchSession:
     def inference_interval(self):
         return 0.0 if self.inference_fps is None else 1 / self.inference_fps
 
+    def _reset_session_state(self, reason):
+        self.cancel_terrain_registration()
+        self._clear_geometry_ledgers()
+        self.trays.invalidate()
+        self.pending_trays.clear()
+        self.tray_versions.clear()
+        self._geometry_visible.clear()
+        self.automatic_recovery.invalidate(reason, reset=True)
+        self.recovery.cancel(force=True)
+        self.presented_frame = None
+        self.playing = self.pending_play = self.playback_started = False
+        self.worker.tracker_initialized = False
+        self.generation += 1
+        self.needs_reset = True
+        self.needs_load = not self.worker.models_loaded
+        self.startup_ready = self.model_failed = False
+        self.last_submitted_frame = -1
+        self.next_inference_time = 0
+
     def install_registration(self, draft, folder):
         """Install a validated registration in the source and history lifecycle."""
         data, metadata = self.data, draft["metadata"]
-        self.generation += 1
-        self._clear_geometry_ledgers()
-        self.automatic_recovery.invalidate("Registration archive loaded", reset=True)
-        self.recovery.cancel(force=True)
-        self.trays.invalidate()
-        self.tray_versions.clear()
+        self._reset_session_state("Registration archive loaded")
         old_source, self.source = self.source, draft["source"]
         old_source.close()
         self.start = metadata["frame_index"] / self.source.fps
@@ -171,14 +185,7 @@ class MatchSession:
         self.initial_frame = draft["raw"]
         self.registration_start_frame = metadata["frame_index"]
         self.prediction_raw_frame = draft["raw"]
-        self.presented_frame = None
-        self.needs_reset = True
-        self.needs_load = not self.worker.models_loaded
         self.needs_prepare = False
-        self.startup_ready = self.model_failed = self.playing = self.pending_play = False
-        self.worker.tracker_initialized = False
-        self.last_submitted_frame = -1
-        self.next_inference_time = 0
         self.registration.restore_draft_prompts(metadata.get("clicks", []))
         data.board, data.units, data.rules = draft["board"], draft["roster"], draft["rules"]
         data.current.frame, data.current.prediction = draft["frame"], None
@@ -246,21 +253,14 @@ class MatchSession:
         return metadata
 
     def configure_trays(self, object_ids=None, *, refit=True):
-        sizes = {}
-        if self.data.units:
-            for object_id, unit_id in self.data.units.bindings.items():
-                type_id = self.data.units.units[unit_id]["type_id"]
-                dimension = self.data.units.types[type_id].get("dimension", {})
-                if "width_mm" in dimension and "depth_mm" in dimension:
-                    sizes[object_id] = (dimension["width_mm"], dimension["depth_mm"])
-        self.worker.tray_context = ({"image_to_plane": self.data.board.image_to_plane, "sizes": sizes}
-                                    if self.data.board.image_to_plane is not None else None)
+        context = build_tray_context(self.data.board, self.data.units)
+        self.worker.tray_context = context if context["image_to_plane"] is not None else None
+        sizes = context["sizes"]
         targets = (set(object_ids) if object_ids is not None else
                    set(sizes) | set((self.data.current.prediction or {}).get("object_ids", ())))
         self.invalidate_trays(targets)
         if refit:
-            unconfirmed = self.registration.unconfirmed if hasattr(self, "registration") else set()
-            self.pending_trays.update((targets & sizes.keys()) - unconfirmed)
+            self.pending_trays.update((targets & sizes.keys()) - self.registration.unconfirmed)
 
     def invalidate_trays(self, object_ids):
         """Invalidate only edited objects; a running fit cannot restore their old trays."""
@@ -269,7 +269,8 @@ class MatchSession:
             return
         self.trays.invalidate(targets)
         self.tray_core_guard.invalidate(targets)
-        self.invalidate_static_units(targets)
+        if self.static_units is not None:
+            self.static_units.invalidate(targets)
         self.pending_trays.difference_update(targets)
         for obj in targets:
             self.tray_versions[obj] = self.tray_versions.get(obj, 0) + 1
@@ -277,7 +278,7 @@ class MatchSession:
         if current.prediction is not None:
             updated = {**current.prediction, **{key: {obj: row for obj, row in
                 current.prediction.get(key, {}).items() if obj not in targets}
-                for key in ("trays", "tray_errors", "facing_results", "static_reuse_trays")}}
+                for key in ("trays", "tray_errors", "static_reuse_trays")}}
             if "reused_object_ids" in updated:
                 updated["reused_object_ids"] = [obj for obj in updated["reused_object_ids"] if obj not in targets]
             current.prediction = updated
@@ -301,6 +302,15 @@ class MatchSession:
         excluded = self._operator_excluded_objects()
         self.trays.attempts.update({obj: row for obj, row in (request.get("tray_attempts") or {}).items()
                                     if obj not in excluded})
+
+    def accept_recovery_commit(self, request, prediction, object_id, *, method):
+        """Publish a consumed recovery after its controller has checked ownership."""
+        self.data.accept_recovery(prediction, request["frame"], request["metadata"], object_id,
+                                  source=self.source.metadata(), disappearance_seconds=self.disappearance_seconds,
+                                  method=method)
+        self.merge_tray_attempts(request)
+        self.prediction_raw_frame = request.get("raw_frame")
+        self._geometry_visible.update(self._visible_geometry_ids() & {object_id})
 
     def _clear_geometry_ledgers(self):
         self.tray_core_guard.clear()
@@ -336,7 +346,7 @@ class MatchSession:
                     current.prediction = updated
 
     def _tray_core_enabled(self):
-        return self.tray_core_guard_enabled and self.worker.tracker_name == "edgetam"
+        return self.tray_core_guard_enabled
 
     def _tray_core_scope(self, frame, metadata):
         return self._rectified_scope(frame, metadata) if self._tray_core_enabled() else None
@@ -354,8 +364,7 @@ class MatchSession:
     def _tray_core_ids(self, *, require_healthy=False):
         prediction = self.data.current.prediction or {}
         inactive = set(prediction.get("inactive_ids", ()))
-        dormant = ({uid for uid, episode in self.automatic_recovery.episodes.items() if episode.dormant}
-                   if self.experimental_recovery else set())
+        dormant = self.automatic_recovery.dormant_unit_ids()
         return {obj for obj in prediction.get("object_ids", ())
                 if obj not in inactive and (uid := self.data.units.bindings.get(obj)) is not None and uid not in dormant
                 and (state := self.data.tracking.get(uid)) is not None and state.active
@@ -414,30 +423,6 @@ class MatchSession:
         }
         return prediction
 
-    def capture_facing_references(self):
-        """Freeze initial manual facing material once, alongside registration."""
-        self.worker.facing_references.clear()
-        self.worker.facing_states.clear()
-        if self.worker.facing is None:
-            return
-        from components.facing import make_reference
-        current = self.data.current
-        masks = dict(zip(current.prediction["object_ids"], current.prediction["masks"]))
-        for obj, front in self.data.rules.fronts.items():
-            uid = self.data.units.bindings.get(obj)
-            if uid is None or front.get("source") != "manual":
-                continue
-            try:
-                reference = make_reference(self.prediction_raw_frame, masks[obj], current.prediction_metadata,
-                                           front, current.prediction["trays"][obj], uid)
-            except Exception as error:
-                reference = {"unit_id": uid, "reference_id": f"unavailable-{uid}", "error": str(error),
-                             "frame_index": current.prediction_metadata["frame_index"],
-                             "calibration_version": self.data.board.calibration_version}
-            self.worker.facing_references[obj] = reference
-            front["appearance_reference_id"] = reference["reference_id"]
-        self.worker.facing_fronts = deepcopy(self.data.rules.fronts)
-
     def mark_changed(self, *, geometry=True):
         self.data.current.view_revision += 1
         if geometry:
@@ -464,8 +449,7 @@ class MatchSession:
         return "NO FIT"
 
     def start_stream(self, now=None):
-        if not self.data.rules.track_facing:
-            self.data.rules.fronts.clear()
+        self.data.rules.fronts.clear()
         self._geometry_visible = self._visible_geometry_ids()
         if not self.offline_sampling:
             self.resume_source(now)
@@ -490,9 +474,7 @@ class MatchSession:
         try:
             self._schedule(now)
         finally:
-            if self.experimental_recovery:
-                # Only this scheduling pass may dispatch against the accepted main observation.
-                self.automatic_recovery.main_ready = False
+            self.automatic_recovery.schedule_complete()
 
     def defer_registration(self, action, *, start=False):
         if not self.worker.busy or self.worker.request["kind"] != "terrain_segment":
@@ -510,10 +492,9 @@ class MatchSession:
     def _schedule(self, now):
         registration, calibration = self.registration, self.calibration
         now = perf_counter() if now is None else now
-        self.worker.facing_fronts = deepcopy(self.data.rules.fronts) if self.data.rules.track_facing else {}
-        self.worker.facing_excluded = {obj for obj, uid in (self.data.units.bindings.items() if self.data.units else ())
-                                       if uid in self.data.tracking and
-                                       (not self.data.tracking[uid].active or self.data.tracking[uid].status == "failed")}
+        self.worker.tray_excluded = {obj for obj, uid in self.data.units.bindings.items()
+                                     if (state := self.data.tracking.get(uid)) is not None
+                                     and (not state.active or state.status == "failed")}
         self.automatic_recovery.observe()
         observation = self.data.current.prediction or {}
         self.pending_trays.difference_update(observation.get("unavailable_ids", ()), observation.get("inactive_ids", ()))
@@ -530,7 +511,7 @@ class MatchSession:
         elif self.needs_prepare and self.data.board.homography is not None and not self.model_failed:
             self.needs_prepare = False
             self.worker.submit("prepare", frame=self.data.current.frame, metadata=self.frame_metadata(), generation=self.generation)
-        elif not self.model_failed and self.recovery is not None and (request := self.recovery.take_request()) is not None:
+        elif not self.model_failed and (request := self.recovery.take_request()) is not None:
             kind, values = request
             options = self._static_propagation_options(values, self.worker.tracker) if kind == "propagate" else {}
             self.worker.submit(kind, **values, **options, previous_trays=self.trays.attempts if kind == "recovery_commit" else None)
@@ -555,28 +536,17 @@ class MatchSession:
                                prediction=self.data.current.prediction, generation=self.generation, raw_frame=self.prediction_raw_frame,
                                registration_homography=self.data.board.homography,
                                previous_trays={**self.data.current.prediction.get("trays", {}), **self.trays.attempts})
-        elif not self.model_failed and self._needs_facing_task() and (ready := self.trays.take_ready()) is not None:
-            request, prediction, error = ready
-            if error is not None:
-                self._accept_geometry(request, prediction, error, direct=True)
-            else:
-                self.worker.submit("facing", frame=request["frame"], metadata=request["metadata"],
-                    raw_frame=request.get("raw_frame"), prediction=prediction, generation=request["generation"],
-                    tray_context=request["tray_context"], tray_epoch=request["tray_epoch"],
-                    tray_attempts=request.get("tray_attempts", {}), tracking=request["tracking"],
-                    static_reuse_epochs=request["static_reuse_epochs"], static_wake_reasons=request["static_wake_reasons"],
-                    static_clipped_ids=request["static_clipped_ids"], reused_trays=request["reused_trays"])
         elif not calibration.active and (request := self.automatic_recovery.take_request()) is not None:
             kind, values = request
             self.worker.submit(kind, **values, previous_trays=self.trays.attempts)
         elif ((self._offline_pending_frame or (self.playing and now >= self.next_inference_time))
               and self.data.current.prediction is not None and not self.model_failed and not registration.updating_points):
             values = self.source_sample()
-            backend = self.worker.tracker if self.worker.tracker is not None else self.worker.predictor
+            backend = self.worker.tracker
             consumed = backend.source_frame
             if values["metadata"]["frame_index"] <= max(self.last_submitted_frame, consumed if consumed is not None else -1):
                 return
-            candidate = self.recovery.for_propagation() if self.recovery is not None else None
+            candidate = self.recovery.for_propagation()
             metadata = values["metadata"]
             scope = self._tray_core_scope(values["frame"], metadata)
             previous_time = self.data.current.prediction_metadata["timestamp_seconds"]
@@ -591,24 +561,20 @@ class MatchSession:
             self._offline_pending_frame = False
             self.last_submitted_frame = values["metadata"]["frame_index"]
             self.next_inference_time = now + self.inference_interval
-        elif not self.model_failed and self.recovery is not None and not self.playing:
+        elif not self.model_failed and not self.playing:
             candidate = self.recovery.for_propagation()
             if candidate is not None and self.source.frame_index > candidate.backend.source_frame:
                 self.worker.submit("recovery_advance", **self.source_sample(), recovery_candidate=candidate)
 
-    def _needs_facing_task(self):
-        return bool(self.worker.facing is not None and self.worker.facing_references)
-
-    def _poll_direct_trays(self):
-        """Accept completed TrayWorker geometry immediately when facing evaluation is inactive."""
-        if self.model_failed or self._needs_facing_task():
+    def _poll_trays(self):
+        if self.model_failed:
             return
         ready = self.trays.take_ready()
         if ready is None:
             return
-        self._accept_geometry(*ready, direct=True)
+        self._accept_geometry(*ready)
 
-    def _accept_geometry(self, request, prediction, error, *, direct=False):
+    def _accept_geometry(self, request, prediction, error):
         if request["generation"] != self.generation:
             self.trays.accept(request, valid=False)
             self._retire_static_geometry(request)
@@ -623,8 +589,7 @@ class MatchSession:
             current_batch = self.trays.awaiting is not None and request.get("tray_epoch") == self.trays.epoch
             self.trays.accept(request, valid=False)
             self._retire_static_geometry(request)
-            if direct:
-                self.worker.record_direct_geometry(request, prediction, error)
+            self.worker.record_direct_geometry(request, prediction, error)
             if valid and current_batch:
                 if self.static_units is not None:
                     self.static_units.clear()
@@ -632,13 +597,12 @@ class MatchSession:
                     current.prediction = {**current.prediction, "static_reuse_trays": {}, "reused_object_ids": []}
                 self.data.record_history(kind="tracking_gap", source=self.source.metadata(),
                                          geometry_gap=True)
-            self.note = f"Tray/facing update failed; mask tracking continues: {error}"
+            self.note = f"Tray update failed; mask tracking continues: {error}"
             return
         if not self.trays.accept(request, valid=valid, excluded=self._operator_excluded_objects()):
             self._retire_static_geometry(request)
             return
-        if direct:
-            self.worker.record_direct_geometry(request, prediction, None)
+        self.worker.record_direct_geometry(request, prediction)
         ledger = self.static_units
         reused = prediction.get("reused_object_ids", ())
         epochs = request.get("static_reuse_epochs") or {}
@@ -665,7 +629,6 @@ class MatchSession:
                     )
                 except Exception as guard_error:
                     print(f"Tray core reference skipped: {guard_error}", file=sys.stderr, flush=True)
-        self.worker.commit_facing(request, self._visible_geometry_ids())
         consumed = self.data.record_history(source=self.source.metadata(),
                                             observation=(prediction, request["frame"], metadata), tracking=request["tracking"])
         if ledger is not None and consumed:
@@ -758,7 +721,7 @@ class MatchSession:
         if self.closed:
             return
         now = perf_counter() if now is None else now
-        self._poll_direct_trays()
+        self._poll_trays()
         completed = self.worker.poll()
         if completed is not None and completed[0]["kind"] == "terrain_segment":
             self.terrain_prompt.accept(*completed)
@@ -770,37 +733,20 @@ class MatchSession:
             completed = None
         if completed is not None:
             request, prediction, error = completed
-            reproject = request.pop("_cutie_reproject", None)
-            if reproject is not None and prediction is not None and request["generation"] == self.generation:
-                excluded = self.worker.excluded_snapshot()
-                if excluded - request["excluded_object_ids"]:
-                    try:
-                        prediction["masks"] = reproject(excluded)
-                    except Exception as failure:
-                        prediction, error = None, failure
-            del reproject
             diag_error = error or request.get("automatic_error") or request.get("candidate_error")
             if diag_error is not None or request.get("runtime_diagnostics") is not None:
                 write_runtime_diagnostics(self, "task_error" if diag_error is not None else request["kind"],
                                         request=request, error=diag_error)
             if request["generation"] == self.generation:
-                if request["kind"] == "facing":
-                    self._accept_geometry(request, prediction, error)
-                    prediction = error = None
-                elif request["kind"] == "automatic_recovery":
+                if request["kind"] == "automatic_recovery":
                     self.automatic_recovery.accept_worker_result(request, prediction, error)
                     prediction = error = None
                 elif request["kind"].startswith("recovery_"):
                     self.recovery.accept_worker_result(request, prediction, error)
                     prediction = error = None
-                elif request.get("recovery_candidate") is not None and self.recovery is not None:
+                elif request.get("recovery_candidate") is not None:
                     self.recovery.accept(request, request.get("candidate_result"), request.get("candidate_error"))
-                if not self.experimental_recovery:
-                    self.automatic_recovery.accept_propagation(request)
-                if self.recovery is not None and not self.experimental_recovery:
-                    for candidate, result, failure in request.get("automatic_updates", []):
-                        if self.recovery.owns_candidate(candidate):
-                            self.recovery.accept({**request, "recovery_candidate": candidate}, result, failure)
+                self.automatic_recovery.before_observation(request)
                 registration.accept_prompt_result(request, prediction)
                 if request["kind"] == "trays" and self.data.current.prediction is None:
                     prediction = None
@@ -815,8 +761,7 @@ class MatchSession:
                     self.data.finish_motion("model_error", self.source.metadata())
                     self.model_failed = True
                     self.terrain_prompt.clear()
-                    if self.recovery is not None:
-                        self.recovery.cancel(force=True)
+                    self.recovery.cancel(force=True)
                     self.note = f"Model/tracking error: {error}. R resets the session."
                 elif prediction is not None:
                     prediction["accepted_at"] = perf_counter()
@@ -825,7 +770,7 @@ class MatchSession:
                     if propagation and self.static_units is not None:
                         prediction = self._reject_stale_static_rows(request, prediction)
                     recovery_target = None
-                    if propagation and self.recovery is not None:
+                    if propagation:
                         uid = (self.data.units.bindings.get(self.recovery.pending_binding)
                                if self.recovery.pending_binding is not None else self.recovery.review_unit_id)
                         state = self.data.tracking.get(uid)
@@ -839,15 +784,12 @@ class MatchSession:
                                       if episode.dormant} if self.experimental_recovery else ()))
                     if accepted:
                         if request["kind"] != "propagate":
-                            self.worker.commit_facing(request, self._visible_geometry_ids())
                             self.merge_tray_attempts(request)
                         self.prediction_raw_frame = request.get("raw_frame")
                         if propagation:
                             if recovery_target is not None and recovery_target.status == "tracking":
                                 self.recovery.cancel()
-                            if self.experimental_recovery:
-                                self.automatic_recovery.accepted_main(request)
-                                self.automatic_recovery.accept_propagation(request)
+                            self.automatic_recovery.after_main_observation(request)
                             self._queue_geometry(request)
                         if request["kind"] == "recalibrate":
                             self._geometry_visible = self._visible_geometry_ids()
@@ -878,13 +820,9 @@ class MatchSession:
                 if (request["kind"] in ("reset", "load") and self.registration_locked and not self.playback_started
                         and self.worker.models_loaded and not self.needs_load and error is None):
                     self.startup_ready = True
-                    self.capture_facing_references()
                     self.note = "Saved registration loaded. Start video when ready."
             else:
-                if request["kind"] == "facing":
-                    self._retire_static_geometry(request)
-                if self.experimental_recovery:
-                    self.automatic_recovery.discard_result(request)
+                self.automatic_recovery.discard_result(request)
         if self.playing:
             target = min(self.end_index, self.play_start_frame + int((now - self.play_start) * self.source.fps))
             if target > self.source.frame_index:
@@ -897,7 +835,7 @@ class MatchSession:
                 self.playing = False
                 if not self.model_failed:
                     self.note = "Video interval complete. Final registration references are already saved."
-        self._poll_direct_trays()
+        self._poll_trays()
         self.trays.start((self.data.current.prediction or {}).get("trays", {}))
         self.schedule(now)
         self._poll_history()
@@ -910,21 +848,7 @@ class MatchSession:
         self.playing = False
 
     def reset(self):
-        self.cancel_terrain_registration()
-        self._clear_geometry_ledgers()
-        self.trays.invalidate()
-        self.pending_trays.clear()
-        self.worker.tracker_initialized = self.worker.tracker is None
-        self.tray_versions.clear()
-        self._geometry_visible = set()
-        self.worker.facing_references.clear()
-        self.worker.facing_states.clear()
-        self.worker.facing_fronts.clear()
-        self.automatic_recovery.invalidate("Registration reset", reset=True)
-        if self.recovery is not None:
-            self.recovery.cancel(force=True)
-        self.presented_frame = None
-        self.playing = self.pending_play = self.playback_started = False
+        self._reset_session_state("Registration reset")
         self.data.finish_motion("reset", self.source.metadata())
         if self.data.history_store is not None:
             self.retired_histories.append(self.data.history_store)
@@ -935,11 +859,7 @@ class MatchSession:
         self.data.motion_recorder.reset()
         self.data.tracking.clear()
         self.data.rules.fronts.clear()
-        self.generation += 1
-        self.needs_reset = True
-        self.needs_load = not self.worker.models_loaded
         self.needs_prepare = True
-        self.startup_ready = False
         self.data.current.frame = self._warp_frame(self.source.read_frame(self.registration_start_frame))
         self.data.calibrations.clear()
         if self.data.board.homography is not None:
@@ -947,16 +867,12 @@ class MatchSession:
         self.data.current.prediction = self.data.current.prediction_frame = self.data.current.prediction_metadata = None
         self.data.current.geometry_frame = None
         self.prediction_raw_frame = None
-        self.last_submitted_frame = -1
-        self.next_inference_time = 0
-        self.model_failed = False
         self.mark_changed()
         self.note = "Reset. Old in-flight results will be discarded."
 
     def close(self):
         if self.closed:
-            if self.experimental_recovery:
-                self.automatic_recovery.sync_manifests()
+            self.automatic_recovery.sync_manifests()
             return
         self.closed = True
         self.cancel_terrain_registration()
@@ -965,13 +881,12 @@ class MatchSession:
             try:
                 self.automatic_recovery.invalidate("Session closed", reset=True)
             finally:
-                if self.recovery is not None:
-                    self.recovery.cancel(force=True)
+                self.recovery.cancel(force=True)
             self.playing = False
             self.data.finish_motion("session_closed", self.source.metadata())
         finally:
             self.worker.close()
-            if self.experimental_recovery and self.worker.request is not None:
+            if self.worker.request is not None:
                 self.automatic_recovery.discard_result(self.worker.request, joined=True)
             self.source.close()
             self.trays.close()
@@ -982,5 +897,4 @@ class MatchSession:
             write_runtime_diagnostics(self, "session_closed")
             close_fault_log(self._fault_file)
             self._fault_file = None
-        if self.experimental_recovery:
-            self.automatic_recovery.sync_manifests()
+        self.automatic_recovery.sync_manifests()

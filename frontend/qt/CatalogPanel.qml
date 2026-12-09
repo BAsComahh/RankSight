@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -7,15 +8,113 @@ Rectangle {
     required property var state
     required property Item dragLayer
     signal importRequested(string side)
-    readonly property Theme theme: Theme {}
-    readonly property var entryProgress: typeof ui !== "undefined" ? ui.catalogProgress || ({}) : ({})
+    readonly property var entryProgress: ui.catalogProgress
     readonly property var unassignedList: state.unassigned || []
     readonly property var unconfirmedList: state.unconfirmed || []
     readonly property bool allReady: state.total > 0 && state.assigned === state.total && unconfirmedList.length === 0
 
-    radius: theme.radiusLg
-    color: theme.bgSurface
-    border.color: theme.border
+    radius: Theme.radiusLg
+    color: Theme.bgSurface
+    border.color: Theme.border
+
+    component PendingLabel: Text {
+        color: Theme.warning
+        font.pixelSize: Theme.textXs
+        font.weight: Font.DemiBold
+        height: 24
+        verticalAlignment: Text.AlignVCenter
+    }
+
+    Component {
+        id: pendingChip
+        Rectangle {
+            required property var modelData
+            width: chipText.implicitWidth + 14
+            height: 24
+            radius: Theme.radiusSm
+            color: modelData.id === panel.state.selected ? Theme.accentSoft : Theme.bgSubtle
+            border.color: modelData.id === panel.state.selected ? Theme.accentBorder : Theme.warning
+            Text {
+                id: chipText
+                anchors.centerIn: parent
+                text: modelData.label
+                color: Theme.ink
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.textXs
+            }
+            MouseArea {
+                anchors.fill: parent
+                enabled: panel.state.editable
+                cursorShape: Qt.PointingHandCursor
+                onClicked: ui.selectMask(modelData.id)
+            }
+        }
+    }
+
+    component EntryText: Item {
+        id: entry
+        required property var entryData
+        property var progress: null
+        property bool floating: false
+        implicitHeight: content.implicitHeight
+
+        Text {
+            id: points
+            objectName: entry.floating ? "" : "registrationCardPoints"
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.margins: 7
+            text: entry.entryData.pointsLabel || ""
+            visible: text.length > 0
+            color: entry.floating ? "#ffffff" : Theme.inkSecondary
+            font.family: Theme.fontMono
+            font.pixelSize: Theme.textXs
+        }
+
+        Column {
+            id: content
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: entry.floating ? 9 : 10
+            anchors.rightMargin: entry.floating ? 9 : 8
+            spacing: 2
+
+            Text {
+                width: parent.width - (points.visible ? points.implicitWidth + 5 : 0)
+                text: entry.entryData.title
+                color: entry.floating ? "#ffffff" : Theme.ink
+                font.pixelSize: Theme.textXs
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+
+            Text {
+                width: parent.width
+                visible: (entry.entryData.subtitle || "").length > 0
+                text: entry.entryData.subtitle || ""
+                color: entry.floating ? "#dce8f2" : Theme.inkSecondary
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+
+            Text {
+                objectName: entry.floating ? "" : "registrationCardProgress"
+                width: parent.width
+                visible: entry.progress !== null
+                text: entry.progress ? (entry.progress.unconfirmed ? "Re-confirm " : "") +
+                                       entry.progress.ids.join(", ") : ""
+                color: entry.progress && entry.progress.unconfirmed ? Theme.warning : Theme.success
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.textXs
+                elide: Text.ElideRight
+            }
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -26,9 +125,9 @@ Rectangle {
             Layout.fillWidth: true
             Text {
                 text: "Assign a type"
-                color: panel.theme.ink
-                font.family: panel.theme.fontDisplay
-                font.pixelSize: panel.theme.textLg
+                color: Theme.ink
+                font.family: Theme.fontDisplay
+                font.pixelSize: Theme.textLg
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
             }
@@ -36,17 +135,17 @@ Rectangle {
                 implicitWidth: countBadge.implicitWidth + 14
                 implicitHeight: 22
                 radius: height / 2
-                color: panel.allReady ? panel.theme.successSoft : panel.theme.bgTrack
-                border.color: panel.allReady ? panel.theme.successBorder
-                              : (panel.unconfirmedList.length > 0 ? panel.theme.warning : panel.theme.borderSoft)
+                color: panel.allReady ? Theme.successSoft : Theme.bgTrack
+                border.color: panel.allReady ? Theme.successBorder
+                              : (panel.unconfirmedList.length > 0 ? Theme.warning : Theme.borderSoft)
                 Text {
                     id: countBadge
                     anchors.centerIn: parent
                     text: panel.state.assigned + " / " + panel.state.total
-                    color: panel.allReady ? panel.theme.success
-                           : (panel.unconfirmedList.length > 0 ? panel.theme.warning : panel.theme.inkSecondary)
-                    font.family: panel.theme.fontMono
-                    font.pixelSize: panel.theme.textXs
+                    color: panel.allReady ? Theme.success
+                           : (panel.unconfirmedList.length > 0 ? Theme.warning : Theme.inkSecondary)
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.textXs
                     font.weight: Font.DemiBold
                 }
             }
@@ -54,8 +153,8 @@ Rectangle {
 
         Text {
             text: "Select a mask, then click or drag a type onto it."
-            color: panel.theme.inkMuted
-            font.pixelSize: panel.theme.textXs
+            color: Theme.inkMuted
+            font.pixelSize: Theme.textXs
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
         }
@@ -72,15 +171,9 @@ Rectangle {
                     required property string modelData
                     readonly property string side: modelData
                     readonly property bool isA: side === "A"
-                    readonly property color sideColor: isA ? panel.theme.sideA : panel.theme.sideB
-                    readonly property color sideSoft: isA ? panel.theme.sideASoft : panel.theme.sideBSoft
-                    readonly property color sideBorder: isA ? panel.theme.sideABorder : panel.theme.sideBBorder
-                    readonly property var listModel: {
-                        if (typeof ui !== "undefined" && ui.catalogA !== undefined) {
-                            return isA ? ui.catalogA : ui.catalogB
-                        }
-                        return isA ? panel.state.typesA : panel.state.typesB
-                    }
+                    readonly property color sideColor: isA ? Theme.sideA : Theme.sideB
+                    readonly property color sideSoft: isA ? Theme.sideASoft : Theme.sideBSoft
+                    readonly property var listModel: isA ? ui.catalogA : ui.catalogB
 
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -92,20 +185,20 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 6
                         Rectangle {
-                            width: 22; height: 22; radius: panel.theme.radiusSm
+                            width: 22; height: 22; radius: Theme.radiusSm
                             color: sideColumn.sideColor
                             Text {
                                 anchors.centerIn: parent
                                 text: sideColumn.side
                                 color: "#ffffff"
-                                font.pixelSize: panel.theme.textXs
+                                font.pixelSize: Theme.textXs
                                 font.weight: Font.DemiBold
                             }
                         }
                         Text {
                             text: "List " + sideColumn.side
-                            color: panel.theme.inkSecondary
-                            font.pixelSize: panel.theme.textSm
+                            color: Theme.inkSecondary
+                            font.pixelSize: Theme.textSm
                             font.weight: Font.DemiBold
                             Layout.fillWidth: true
                         }
@@ -141,10 +234,10 @@ Rectangle {
                                     readonly property var progress: panel.entryProgress[modelData.entryId] || null
                                     objectName: "registrationCard_" + (modelData.entryId || modelData.id)
                                     width: parent.width
-                                    height: Math.max(48, cardTextCol.implicitHeight + 12)
-                                    radius: panel.theme.radiusSm
-                                    color: pointer.containsMouse ? sideColumn.sideSoft : panel.theme.bgSubtle
-                                    border.color: pointer.containsMouse ? sideColumn.sideColor : panel.theme.border
+                                    height: Math.max(48, entryText.implicitHeight + 12)
+                                    radius: Theme.radiusSm
+                                    color: pointer.containsMouse ? sideColumn.sideSoft : Theme.bgSubtle
+                                    border.color: pointer.containsMouse ? sideColumn.sideColor : Theme.border
                                     opacity: panel.state.ready && panel.state.editable ? 1 : 0.52
                                     clip: true
 
@@ -155,60 +248,11 @@ Rectangle {
                                         color: sideColumn.sideColor
                                     }
 
-                                    Text {
-                                        id: pointsText
-                                        objectName: "registrationCardPoints"
-                                        anchors.top: parent.top
-                                        anchors.right: parent.right
-                                        anchors.margins: 7
-                                        text: card.modelData.pointsLabel || ""
-                                        visible: text.length > 0
-                                        color: panel.theme.inkSecondary
-                                        font.family: panel.theme.fontMono
-                                        font.pixelSize: panel.theme.textXs
-                                    }
-
-                                    Column {
-                                        id: cardTextCol
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.leftMargin: 10
-                                        anchors.rightMargin: 8
-                                        spacing: 2
-
-                                        Text {
-                                            width: parent.width - (pointsText.visible ? pointsText.implicitWidth + 5 : 0)
-                                            text: card.modelData.title
-                                            color: panel.theme.ink
-                                            font.pixelSize: panel.theme.textXs
-                                            font.weight: Font.DemiBold
-                                            wrapMode: Text.WordWrap
-                                            maximumLineCount: 2
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Text {
-                                            width: parent.width
-                                            visible: (card.modelData.subtitle || "").length > 0
-                                            text: card.modelData.subtitle || ""
-                                            color: panel.theme.inkSecondary
-                                            font.pixelSize: 10
-                                            wrapMode: Text.WordWrap
-                                            maximumLineCount: 2
-                                            elide: Text.ElideRight
-                                        }
-                                        Text {
-                                            objectName: "registrationCardProgress"
-                                            width: parent.width
-                                            visible: card.progress !== null
-                                            text: card.progress ? (card.progress.unconfirmed ? "Re-confirm " : "") +
-                                                                  card.progress.ids.join(", ") : ""
-                                            color: card.progress && card.progress.unconfirmed ? panel.theme.warning : panel.theme.success
-                                            font.family: panel.theme.fontMono
-                                            font.pixelSize: panel.theme.textXs
-                                            elide: Text.ElideRight
-                                        }
+                                    EntryText {
+                                        id: entryText
+                                        anchors.fill: parent
+                                        entryData: card.modelData
+                                        progress: card.progress
                                     }
 
                                     MouseArea {
@@ -240,10 +284,11 @@ Rectangle {
 
                                     Rectangle {
                                         id: ghost
+                                        objectName: "catalogDragGhost"
                                         parent: panel.dragLayer
                                         width: card.width
                                         height: card.height
-                                        radius: panel.theme.radiusSm
+                                        radius: Theme.radiusSm
                                         z: 100
                                         visible: pointer.drag.active
                                         color: sideColumn.sideColor
@@ -257,46 +302,10 @@ Rectangle {
                                         Drag.hotSpot.x: pointer.grabX
                                         Drag.hotSpot.y: pointer.grabY
 
-                                        Text {
-                                            id: ghostPoints
-                                            anchors.top: parent.top
-                                            anchors.right: parent.right
-                                            anchors.margins: 7
-                                            text: pointsText.text
-                                            visible: text.length > 0
-                                            color: "#ffffff"
-                                            font.family: panel.theme.fontMono
-                                            font.pixelSize: panel.theme.textXs
-                                        }
-
-                                        Column {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            anchors.left: parent.left
-                                            anchors.right: parent.right
-                                            anchors.margins: 9
-                                            spacing: 2
-
-                                            Text {
-                                                width: parent.width - (ghostPoints.visible ? ghostPoints.implicitWidth + 5 : 0)
-                                                text: card.modelData.title
-                                                color: "#ffffff"
-                                                font.pixelSize: panel.theme.textXs
-                                                font.weight: Font.DemiBold
-                                                wrapMode: Text.WordWrap
-                                                maximumLineCount: 2
-                                                elide: Text.ElideRight
-                                            }
-
-                                            Text {
-                                                width: parent.width
-                                                visible: (card.modelData.subtitle || "").length > 0
-                                                text: card.modelData.subtitle || ""
-                                                color: "#dce8f2"
-                                                font.pixelSize: 10
-                                                wrapMode: Text.WordWrap
-                                                maximumLineCount: 2
-                                                elide: Text.ElideRight
-                                            }
+                                        EntryText {
+                                            anchors.fill: parent
+                                            entryData: card.modelData
+                                            floating: true
                                         }
 
                                         Rectangle {
@@ -305,7 +314,7 @@ Rectangle {
                                             width: 8
                                             height: 8
                                             radius: 4
-                                            color: panel.theme.selection
+                                            color: Theme.selection
                                             border.color: "#101922"
                                             border.width: 1
                                         }
@@ -317,9 +326,9 @@ Rectangle {
                                 width: parent.width
                                 visible: sideColumn.listModel.length === 0
                                 text: "Import a PDF or JSON list."
-                                color: panel.theme.inkMuted
+                                color: Theme.inkMuted
                                 wrapMode: Text.WordWrap
-                                font.pixelSize: panel.theme.textXs
+                                font.pixelSize: Theme.textXs
                             }
                         }
                     }
@@ -327,20 +336,20 @@ Rectangle {
             }
         }
 
-        Rectangle { Layout.fillWidth: true; height: 1; color: panel.theme.borderSoft }
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSoft }
 
         // Progress bar for assigned masks
         Rectangle {
             Layout.fillWidth: true
             height: 5
-            radius: panel.theme.radiusXs
-            color: panel.theme.bgTrack
+            radius: Theme.radiusXs
+            color: Theme.bgTrack
             Rectangle {
                 height: parent.height
-                radius: panel.theme.radiusXs
+                radius: Theme.radiusXs
                 width: panel.state.total > 0 ? parent.width * Math.min(1, panel.state.assigned / panel.state.total) : 0
-                color: panel.allReady ? panel.theme.success
-                       : (panel.unconfirmedList.length > 0 ? panel.theme.warning : panel.theme.accent)
+                color: panel.allReady ? Theme.success
+                       : (panel.unconfirmedList.length > 0 ? Theme.warning : Theme.accent)
             }
         }
 
@@ -359,75 +368,17 @@ Rectangle {
                 width: parent.width
                 spacing: 6
 
-                Text {
+                PendingLabel {
                     visible: panel.unassignedList.length > 0
                     text: "Unassigned:"
-                    color: panel.theme.warning
-                    font.pixelSize: panel.theme.textXs
-                    font.weight: Font.DemiBold
-                    height: 24
-                    verticalAlignment: Text.AlignVCenter
                 }
-                Repeater {
-                    model: panel.unassignedList
-                    delegate: Rectangle {
-                        required property var modelData
-                        width: chipText.implicitWidth + 14
-                        height: 24
-                        radius: panel.theme.radiusSm
-                        color: modelData.id === panel.state.selected ? panel.theme.accentSoft : panel.theme.bgSubtle
-                        border.color: modelData.id === panel.state.selected ? panel.theme.accentBorder : panel.theme.warning
-                        Text {
-                            id: chipText
-                            anchors.centerIn: parent
-                            text: modelData.label
-                            color: panel.theme.ink
-                            font.family: panel.theme.fontMono
-                            font.pixelSize: panel.theme.textXs
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: panel.state.editable
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: ui.selectMask(modelData.id)
-                        }
-                    }
-                }
+                Repeater { model: panel.unassignedList; delegate: pendingChip }
 
-                Text {
+                PendingLabel {
                     visible: panel.unconfirmedList.length > 0
                     text: "Re-confirm:"
-                    color: panel.theme.warning
-                    font.pixelSize: panel.theme.textXs
-                    font.weight: Font.DemiBold
-                    height: 24
-                    verticalAlignment: Text.AlignVCenter
                 }
-                Repeater {
-                    model: panel.unconfirmedList
-                    delegate: Rectangle {
-                        required property var modelData
-                        width: confText.implicitWidth + 14
-                        height: 24
-                        radius: panel.theme.radiusSm
-                        color: modelData.id === panel.state.selected ? panel.theme.accentSoft : panel.theme.bgSubtle
-                        border.color: modelData.id === panel.state.selected ? panel.theme.accentBorder : panel.theme.warning
-                        Text {
-                            id: confText
-                            anchors.centerIn: parent
-                            text: modelData.label
-                            color: panel.theme.ink
-                            font.family: panel.theme.fontMono
-                            font.pixelSize: panel.theme.textXs
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: panel.state.editable
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: ui.selectMask(modelData.id)
-                        }
-                    }
-                }
+                Repeater { model: panel.unconfirmedList; delegate: pendingChip }
             }
         }
 
@@ -437,9 +388,9 @@ Rectangle {
             Rectangle {
                 implicitWidth: selText.implicitWidth + 16
                 implicitHeight: 28
-                radius: panel.theme.radiusSm
-                color: panel.state.hasSelection ? panel.theme.accentSoft : panel.theme.bgSubtle
-                border.color: panel.state.hasSelection ? panel.theme.accentBorder : panel.theme.border
+                radius: Theme.radiusSm
+                color: panel.state.hasSelection ? Theme.accentSoft : Theme.bgSubtle
+                border.color: panel.state.hasSelection ? Theme.accentBorder : Theme.border
                 Layout.fillWidth: true
                 Text {
                     id: selText
@@ -448,8 +399,8 @@ Rectangle {
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignHCenter
                     text: panel.state.selectedLabel
-                    color: panel.state.hasSelection ? panel.theme.selection : panel.theme.inkMuted
-                    font.pixelSize: panel.theme.textSm
+                    color: panel.state.hasSelection ? Theme.selection : Theme.inkMuted
+                    font.pixelSize: Theme.textSm
                     font.weight: Font.DemiBold
                 }
             }

@@ -1,12 +1,12 @@
 # 无窗口比赛应用
 
-当前`FACING_TRACKING_ENABLED=False`，保留实现但不构建／加载DVMNet，不更新实时有向正面。注册F资料仍可保存，开始播放后清除活动正面。`rules.track_facing`在快照中说明该状态，涉及正面的规则保持未知输入约束。
+2026-12-09 退役运行期 DVMNet 正面估计。注册 F 可保存及从归档恢复，开始播放后清除活动正面。版本 1 离线结果继续保留 `rules.facing_tracking_enabled` 和每个样本的 `fronts`。
 
 前端 `Trays` 开关仅控制托盘轮廓的显示可见性（与 `Masks` 相同）；后台托盘拟合与连续几何查询始终保持运行，不再暂停或使用一次性定帧快照。
 
 `MatchApplication` 拥有一份 GameData、一个源时钟与一个串行模型 worker。构造时即加载模型；`tick(now=None)` 接纳结果、推进源并调度，不等待模型 Future。`snapshot()` 返回冻结元数据和共享只读图像／mask，当前源帧与已接纳观测各有 FrameRef。反复读取同一 revision 不复制图像、不写历史。
 
-正常传播的 CPU 托盘拟合由 `tray_worker.py` 独立处理，最多一在算帧批次＋一最新待算批次。所有模型操作（包括几何完成后的 DVMNet）仍走原串行队列。`current.prediction_metadata` 是 mask 时间；`current.prediction.geometry_metadata` 和 `current.geometry_frame` 是托盘／正面的原始观测时间及图像。查询与历史使用几何时间，`geometry_revision` 独立于 mask 的显示 revision。迟到结果不倒退 mask，也不跨真实缺失、恢复、标定、尺寸、身份和重置边界接纳。注册与重标定／恢复提交仍作为完整事务处理。
+正常传播的 CPU 托盘拟合由 `tray_worker.py` 独立处理，最多一在算帧批次＋一最新待算批次。模型操作走串行队列，Live 托盘批次完成后由会话直接接纳。`current.prediction_metadata` 是 mask 时间；`current.prediction.geometry_metadata` 和 `current.geometry_frame` 是托盘的原始观测时间及图像。查询与历史使用几何时间，`geometry_revision` 独立于 mask 的显示 revision。迟到结果不倒退 mask，也不跨真实缺失、恢复、标定、尺寸、身份和重置边界接纳。注册与重标定／恢复提交仍作为完整事务处理。
 
 注册与Live共用`tray_worker.update_trays`，请求的`tray_ids`指定更新范围。注册正负点和撤点只使目标几何失效，`registration.bind()`确认当前mask后才排该ID的拟合；其他单位的结果保留。绑定后再次编辑需重新赋予类型确认。注册拟合携带逐对象`tray_versions`，接纳时按当前版本过滤，继续改点／改绑不会复活旧结果。
 
@@ -29,7 +29,7 @@ finally:
 `registration.load_archive(path)`（构造参数 `registration_archive=path`）载入已完成注册目录或其 `prompts.json`。`registration_archive.py` 独立读取并核对当前视频同帧像素、mask、ID绑定与标定，验证／发布成功后才更换会话；复用原ID和同帧tray。载入的新注册锁定，`startup_ready` 后调用 `start()`，串行后端通过公开 `initialize(..., masks, source_frame=...)` 重建记忆。源起点采用存档帧，显式seconds由该帧计算。新建reference和history，原文件不变；不续播旧历史／内部模型会话，换档先reset。
 
 - 注册：`point(object_id, source_point, FrameRef, positive=True)`、`manual_mask(object_id, source_corners, FrameRef)`、`undo_point()`、`bind(object_id, type_id)`、`unbind(object_id)`、目录导入／尺寸更新、`finish_registration(overlay=None)`。未提供 overlay 时导出源观测的 mask 着色图；S 锁定后只允许 R 开启新注册。
-- 启动：`start(overlay=None)` 在一次保存后初始化所选 tracker，再启动源；`reset()` 与 `close()` 统一作废旧工作及处理历史，关闭幂等。
+- 启动：`start(overlay=None)` 在一次保存后初始化 EdgeTAM，再启动源；`reset()` 与 `close()` 统一作废旧工作及处理历史，关闭幂等。
 - 标定：`detect_corners(FrameRef)` 异步分析原图，`take_detected_corners()` 读取当前流程的完成结果。自动分析不提交标定。初始提交使用 `confirm_table(corners, boundary, board_size_in=...)`。B08 使用 `begin_recalibration()`／`apply_recalibration(...)`／`cancel_recalibration()`，只读 status 不含初始化后端或草稿 GameData。
 - 恢复：`open(unit_id=None, *, manual=False)`（`manual=True` 打开指定原 ID 的手动矫正）、`point(source_point, positive, FrameRef)`、`manual_mask(source_corners, FrameRef)`、`clear_candidate()`／`cancel()`、`bind(unit_id, candidate_generation)`、`reject()`／`report_error(unit_id)`。`snapshot().recovery` 提供候选、阶段及代次；最终 mask 由应用同帧推进并验证（低于 `RECOVERY_OVERLAP_REJECT_RATIO` 的轻微贴边接触自动裁去，实质重叠则拒绝并保留候选草稿），调用方不能提交任意旧 mask。
 - 查询：`query(mode, unit_ids, observation_ref, view_revision)` 合并尚未启动的旧请求。result／result_request 是只读结果；`result_current(snapshot)` 检查叠加是否仍有效。源帧前进本身不伪造新观测。
@@ -46,7 +46,6 @@ UI 只导入此层，application 只调用 components；没有 GUI 框架、事�
 
 ```powershell
 python -B -c "import numpy as np; from components.homography.geometry import transform_points, rasterize_manual_quad; h=np.array([[1.2,.1,3],[.05,.9,2],[.001,.002,1]]); p=transform_points([[3,4],[10,4],[10,8],[3,8]],np.linalg.inv(h)); _,m=rasterize_manual_quad(p,h,(20,20,3),bounds_error='out of frame'); assert m.sum()==40 and m[4:9,3:11].all()"
-python -B tools/setup_facing.py --help
 python -B -m frontend.qt --help
 ```
 
@@ -62,6 +61,8 @@ The registration seed is the first sample. For FPS `f`, propagation reads `seed_
 
 The result consists of `offline.json`, `samples/`, and the generated registration subdirectory with SQLite history and Replay images. Keep all of it together. Samples hold packed compressed masks in rectified pixels, matching tray corners in source and metric coordinates, and per-unit states. The manifest stores the roster, calibration and a source video digest. Transport the result together with the same video bytes. The video can be renamed. Completed results or partial results with saved samples can be inspected after the batch stops.
 
-To derive history from an existing version 2 result, run `python -m application.offline_rebuild SOURCE_ARCHIVE VIDEO NEW_DIRECTORY` or call `rebuild_offline_history` from `application.offline_rebuild`. The helper verifies the video digest, filters archived fitter outputs by rectified mask–tray IoU (default 0.50), repairs rejected last-accepted positions, and runs the production recorder. It preserves the archived work-plane fill decision. The rebuilt database updates events and observation references, records any active departures at session close, and extracts step JPEGs from the video. It publishes a new archive after verification and opens no source SQLite files for writing.
+To derive history from an existing version 1 offline result, run `python -m application.offline_rebuild SOURCE_ARCHIVE VIDEO NEW_DIRECTORY` or call `rebuild_offline_history` from `application.offline_rebuild`. The helper verifies the video digest, filters archived fitter outputs by rectified mask–tray IoU (default 0.50), removes the affected fronts, repairs rejected last-accepted positions, and runs the production recorder. It preserves the archived work-plane fill decision. The rebuilt database updates events and observation references, records any active departures at session close, and extracts step JPEGs from the video. It publishes a new archive after verification and opens no source SQLite files for writing.
 
 Open with `python -m frontend.qt VIDEO --offline RESULT_DIRECTORY`. Timeline plays the source video continuously and overlays the last recorded 1 Hz observation at or before the current position. Use **Space** to play or pause, the **0.5×–4×** speed selector, and **←/→** to skip back or forward 5 seconds. The Timeline displays the video and observation frames separately and marks an unprocessed tail. Opening History pauses the Timeline and opens the saved event steps. Distance uses the observation's accepted trays even with Trays hidden. The viewer is read-only and model-free.
+
+Replay reads saved completed events. The legacy motion reconstruction path retired on 2026-12-09. Checkpoints resume with a matching application build and runtime; portable offline results have a separate versioned format.

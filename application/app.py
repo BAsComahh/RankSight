@@ -1,43 +1,35 @@
 """One match, independent of rendering and native event loops."""
-from dataclasses import fields, replace
+from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 
 from components.game_data import GameData
 from components.registration import UnitRoster
-from . import config
-from .config import DEFAULT_OUTPUT_DIR, DEFAULT_UNITS
+from .config import DEFAULT_BOARD_SIZE_IN, DEFAULT_OUTPUT_DIR, DEFAULT_UNITS
 from .session import MatchSession
-from .calibration import configure_board
 from .replay import Replay
 from .geometry import GeometryQueries
 from .scene_editing import SceneEditing
 from .debug_capture import save_debug_capture
 from .contracts import (command, CommandReceipt, FrameRef, MatchSnapshot, BoardSnapshot, CurrentSnapshot,
-                        RosterSnapshot, RulesSnapshot, TrackingSnapshot, freeze)
+                        RosterSnapshot, RulesSnapshot, TrackingSnapshot, freeze, freeze_fields)
 
 
 class MatchApplication:
-    def __init__(self, video, *, units=None, calibration=None, board_size_in=None, registration_archive=None,
-                 registration_source_proof=None, memory_gate_mode="nominal",
-                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
-                 auto_recovery_retry_delays=(), review_candidate_ttl=None, dormant_stop_propagation=False, **options):
+    def __init__(self, video, *, units=None, registration_archive=None,
+                 registration_source_proof=None, **options):
         data = GameData()
-        configure_board(data, calibration, board_size_in)
+        data.board.board_size_mm = tuple(value * 25.4 for value in DEFAULT_BOARD_SIZE_IN)
         data.units = UnitRoster.load(units if units is not None else DEFAULT_UNITS)
         if units is None or Path(units).resolve() == DEFAULT_UNITS:
             data.units = data.units.with_list("A", data.units.payload, source=str(DEFAULT_UNITS))
-        self._session = MatchSession(video, data, sample=self.sample, memory_gate_mode=memory_gate_mode,
-                                     auto_recovery_overlap=auto_recovery_overlap,
-                                     auto_recovery_retry_delays=auto_recovery_retry_delays,
-                                     review_candidate_ttl=review_candidate_ttl,
-                                     dormant_stop_propagation=dormant_stop_propagation, **options)
+        self._session = MatchSession(video, data, sample=self.sample, **options)
         self.registration = self._session.registration
         self.calibration = self._session.calibration
         self.recovery = self._session.recovery
         self.replay = Replay(self._session)
         self.geometry = GeometryQueries(self._session)
-        self.scene = self.scene_editing = SceneEditing(self._session, self.geometry, self.replay)
+        self.scene_editing = SceneEditing(self._session, self.geometry, self.replay)
         self._snapshot = self._snapshot_key = None
         self._snapshot_catalog_owner = self._snapshot_catalog = None
         self._revision = 0
@@ -107,13 +99,12 @@ class MatchApplication:
                  else "register" if data.board.homography is not None else "table")
         recovery = self.recovery
         reference_folder = data.reference_folder
-        model_loaded = worker.predictor.model is not None
         tray_status = session.tray_status()
         terrain = session.terrain_prompt.state
         can_use_sam = session.terrain_prompt.can_use_sam
         key = (data.current.view_revision, session.generation, session.source.frame_index, stage, self.replay.active,
-               session.playing, session.pending_play, session.closed, session.startup_ready, session.model_failed,
-               reference_folder, model_loaded, tray_status, worker.tracker_initialized,
+               session.playing, session.pending_play, session.startup_ready, session.model_failed,
+               reference_folder, tray_status, worker.tracker_initialized,
                session.load_progress, session.note, session.history_warning,
                self.registration.next_click_id, len(self.registration.clicks),
                tuple(sorted(self.registration.unconfirmed)), recovery.active, recovery.busy,
@@ -122,28 +113,22 @@ class MatchApplication:
         if key == self._snapshot_key:
             return self._snapshot
         self._revision += 1
-        board = BoardSnapshot(**{f.name: freeze(getattr(data.board, f.name)) for f in fields(BoardSnapshot)})
-        current = CurrentSnapshot(**{f.name: freeze(getattr(data.current, f.name)) for f in fields(CurrentSnapshot)})
+        board = freeze_fields(data.board, BoardSnapshot)
+        current = freeze_fields(data.current, CurrentSnapshot)
         roster = data.units
         if roster is not self._snapshot_catalog_owner:
             # Catalog edits replace the roster. Instance bindings have their own lifetime.
             self._snapshot_catalog = freeze(roster.types), freeze(roster.payload)
             self._snapshot_catalog_owner = roster
-        types, payload = self._snapshot_catalog
-        units = RosterSnapshot(types=types, payload=payload, source=roster.source,
-                               units=freeze(roster.units), bindings=freeze(roster.bindings), counters=freeze(roster.counters),
-                               next_ids=freeze({key: roster.next_unit_id(key) for key in roster.types}),
-                               registration_entries=roster.registration_entries)
-        tracking = freeze({uid: TrackingSnapshot(**{f.name: freeze(getattr(state, f.name))
-                                                  for f in fields(TrackingSnapshot)}) for uid, state in data.tracking.items()})
+        units = RosterSnapshot.from_roster(roster, catalog=self._snapshot_catalog)
+        tracking = freeze({uid: freeze_fields(state, TrackingSnapshot) for uid, state in data.tracking.items()})
         self._snapshot = MatchSnapshot(
             self._revision, stage, "replay" if self.replay.active else "live", self.frame_ref(), freeze(session.source.frame),
             self.frame_ref(data.current.prediction_metadata) if data.current.prediction_metadata is not None else None,
             board, current, units, RulesSnapshot(freeze(data.rules.fronts), freeze(data.rules.terrain), data.rules.track_facing), tracking,
-            reference_folder, session.source.fps, session.end_index, session.playing, session.pending_play,
-            session.closed, reference_folder is not None, session.startup_ready, session.model_failed,
-            model_loaded, worker.tracker_name, worker.tracker_initialized,
-            worker.facing.error if worker.facing is not None else None, freeze(session.load_progress),
+            reference_folder, session.playing, session.pending_play, reference_folder is not None,
+            session.startup_ready, session.model_failed, worker.tracker_name, worker.tracker_initialized,
+            freeze(session.load_progress),
             session.inference_fps, session.history_warning, tray_status, session.note, freeze(self.registration.clicks),
             recovery.snapshot(),
             registration_unconfirmed=freeze(sorted(self.registration.unconfirmed & data.units.bindings.keys())),

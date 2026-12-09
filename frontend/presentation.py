@@ -1,4 +1,4 @@
-"""Window-local selection; never owns tracking, facing or Missing state."""
+"""Window-local selection; never owns tracking or Missing state."""
 
 
 def unit_removed(state, unit_id):
@@ -11,7 +11,7 @@ def unit_removed(state, unit_id):
 
 def can_recover_unit(state, unit_id):
     tracking = state.tracking.get(unit_id)
-    return (state.stage == "playback" and state.tracker_name == "edgetam" and state.tracker_initialized
+    return (state.stage == "playback" and state.tracker_initialized
             and not state.model_failed and tracking is not None and tracking.active and tracking.status == "failed"
             and tracking.recovery_phase not in ("queued", "searching"))
 
@@ -51,8 +51,6 @@ def live_units(state):
                     attention.append("Mask missing")
                 if obj not in prediction.get("trays", {}):
                     attention.append("Tray missing")
-                if "facing" in issues:
-                    attention.append(f"Facing {issues['facing'].lower()}")
                 if attention:
                     row.update(severity="warning", statusText=" · ".join(attention))
             rows[side].append(row)
@@ -84,17 +82,4 @@ def unit_uncertainties(state, object_id):
         if ("mask" in issues and tracking.recovery_note and
                 (not tracking.recovery_update_error or tracking.recovery_update_error not in tracking.recovery_note)):
             issues["mask"] += f" · {tracking.recovery_note}"
-    if not state.rules.track_facing:
-        return issues
-    front = state.rules.fronts.get(object_id)
-    if (front is None or object_id in prediction.get("unavailable_ids", ()) or
-            tracking is not None and tracking.status == "failed"):
-        issues["facing"] = "Unknown"
-    else:
-        phase = front.get("appearance", {}).get("recovery_phase")
-        if phase in ("pending", "failed", "waiting"):
-            label = "recovery failed" if phase == "failed" else phase
-            issues["facing"] = f"Estimated · {label}"
-        elif phase != "tracking" and front.get("source") != "manual":
-            issues["facing"] = "Estimated · unchecked"
     return issues

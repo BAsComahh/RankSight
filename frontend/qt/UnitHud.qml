@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -8,7 +9,6 @@ Item {
     property bool offline: false
     property bool canRecover: false
     property rect imageRect: Qt.rect(0, 0, width, height)
-    readonly property Theme theme: Theme {}
     visible: viewData.selected
 
     readonly property real menuWidth: 416
@@ -35,17 +35,17 @@ Item {
         imageRect.y + cardNormY * imageRect.height - brief.height * menuScale * 0.5))
 
     readonly property string sideKey: viewData.side || ""
-    readonly property color sideColor: sideKey === "A" ? theme.sideA : sideKey === "B" ? theme.sideB : theme.accent
+    readonly property color sideColor: sideKey === "A" ? Theme.sideA : sideKey === "B" ? Theme.sideB : Theme.accent
 
-    onTargetCardXChanged: if (!cardDrag.drag.active) brief.x = targetCardX
-    onTargetCardYChanged: if (!cardDrag.drag.active) brief.y = targetCardY
+    onTargetCardXChanged: if (!brief.dragging) brief.x = targetCardX
+    onTargetCardYChanged: if (!brief.dragging) brief.y = targetCardY
     Component.onCompleted: {
         brief.x = targetCardX
         brief.y = targetCardY
     }
 
     Connections {
-        target: hud.theme
+        target: Theme
         function onDarkChanged() { leader.requestPaint() }
     }
 
@@ -54,7 +54,7 @@ Item {
     onHeightChanged: leader.requestPaint()
     onImageRectChanged: leader.requestPaint()
     onVisibleChanged: {
-        if (visible && !cardDrag.drag.active) {
+        if (visible && !brief.dragging) {
             brief.x = targetCardX
             brief.y = targetCardY
         }
@@ -70,7 +70,7 @@ Item {
             ctx.clearRect(0, 0, width, height)
             if (!hud.visible) return
 
-            const accentStroke = String(hud.theme.overlaySelection)
+            const accentStroke = String(Theme.overlaySelection)
             const haloStroke = "rgba(9, 14, 19, 0.90)"
 
             if (hud.viewData.hasPosition) {
@@ -147,61 +147,19 @@ Item {
         }
     }
 
-    // Draggable left unit stat card (independent of the right semicircle buttons)
-    Rectangle {
-        x: brief.x
-        y: brief.y + 5 * hud.menuScale
-        width: brief.width
-        height: brief.height
-        scale: hud.menuScale
-        transformOrigin: Item.TopLeft
-        radius: hud.theme.radiusLg + 1
-        color: hud.theme.bgShadow
-    }
-
-    Rectangle {
+    FloatingHudCard {
         id: brief
         objectName: "unitInformation"
         width: 274
         height: information.implicitHeight + 20
+        imageRect: hud.imageRect
+        stripeColor: hud.sideColor
         scale: hud.menuScale
-        transformOrigin: Item.TopLeft
-        radius: hud.theme.radiusLg
-        color: hud.theme.bgGlass
-        border.width: cardDrag.drag.active ? 1.5 : 1
-        border.color: cardDrag.drag.active ? hud.theme.selection : hud.theme.borderGlass
-        clip: true
+        activeBorderWidth: 1.5
         onXChanged: leader.requestPaint()
         onYChanged: leader.requestPaint()
         onHeightChanged: leader.requestPaint()
-
-        MouseArea {
-            id: cardDrag
-            anchors.fill: parent
-            z: 0
-            drag.target: brief
-            drag.threshold: 4
-            drag.minimumX: 8
-            drag.maximumX: Math.max(8, hud.width - brief.width * hud.menuScale - 8)
-            drag.minimumY: 8
-            drag.maximumY: Math.max(8, hud.height - brief.height * hud.menuScale - 8)
-            cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-            onReleased: {
-                if (typeof ui !== "undefined" && ui.moveUnitCard) {
-                    const cxNorm = ((brief.x + brief.width * hud.menuScale * 0.5) - hud.imageRect.x) / Math.max(1, hud.imageRect.width)
-                    const cyNorm = ((brief.y + brief.height * hud.menuScale * 0.5) - hud.imageRect.y) / Math.max(1, hud.imageRect.height)
-                    ui.moveUnitCard(cxNorm, cyNorm)
-                }
-            }
-        }
-
-        Rectangle {
-            x: 8; y: 10
-            width: 3.5
-            height: Math.max(0, parent.height - 20)
-            radius: hud.theme.radiusXs
-            color: hud.sideColor
-        }
+        onMoved: (x, y) => ui.moveUnitCard(x, y)
 
         ColumnLayout {
             id: information
@@ -218,9 +176,9 @@ Item {
                 spacing: 6
                 Text {
                     text: hud.viewData.unitId
-                    color: hud.theme.ink
-                    font.family: hud.theme.fontDisplay
-                    font.pixelSize: hud.theme.textLg
+                    color: Theme.ink
+                    font.family: Theme.fontDisplay
+                    font.pixelSize: Theme.textLg
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
@@ -229,22 +187,22 @@ Item {
                     implicitWidth: ptsTxt.implicitWidth + 10
                     implicitHeight: 19
                     radius: height / 2
-                    color: hud.theme.bgTrack
-                    border.color: hud.theme.border
+                    color: Theme.bgTrack
+                    border.color: Theme.border
                     Text {
                         id: ptsTxt
                         anchors.centerIn: parent
                         text: hud.viewData.pointsText || ""
-                        color: hud.theme.inkSecondary
-                        font.family: hud.theme.fontMono
-                        font.pixelSize: hud.theme.textXs
+                        color: Theme.inkSecondary
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.textXs
                     }
                 }
                 Item { Layout.fillWidth: true }
                 Button {
                     id: quickEdit
                     objectName: "hudInfoButton"
-                    visible: !hud.offline && typeof flow !== "undefined"
+                    visible: !hud.offline
                     implicitWidth: editLabel.implicitWidth + 14
                     implicitHeight: 23
                     onClicked: flow.open("profile")
@@ -252,22 +210,22 @@ Item {
                     ToolTip.text: "Open unit details and attribute editor in sidebar"
                     ToolTip.delay: 400
                     background: Rectangle {
-                        radius: hud.theme.radiusSm
-                        color: (typeof flow !== "undefined" && flow.state && flow.state.profileOpen)
-                               ? hud.theme.accentSoft
-                               : (quickEdit.hovered ? hud.theme.accentSoft : hud.theme.bgSubtle)
-                        border.color: (typeof flow !== "undefined" && flow.state && flow.state.profileOpen)
-                                      ? hud.theme.selection
-                                      : (quickEdit.hovered ? hud.theme.selection : hud.theme.borderStrong)
+                        radius: Theme.radiusSm
+                        color: flow.state.profileOpen
+                               ? Theme.accentSoft
+                               : (quickEdit.hovered ? Theme.accentSoft : Theme.bgSubtle)
+                        border.color: flow.state.profileOpen
+                                      ? Theme.selection
+                                      : (quickEdit.hovered ? Theme.selection : Theme.borderStrong)
                     }
                     contentItem: Text {
                         id: editLabel
                         text: "Info"
-                        font.family: hud.theme.fontBody
-                        font.pixelSize: hud.theme.textXs
+                        font.family: Theme.fontBody
+                        font.pixelSize: Theme.textXs
                         font.weight: Font.DemiBold
-                        color: ((typeof flow !== "undefined" && flow.state && flow.state.profileOpen) || quickEdit.hovered)
-                               ? hud.theme.selection : hud.theme.inkSecondary
+                        color: (flow.state.profileOpen || quickEdit.hovered)
+                               ? Theme.selection : Theme.inkSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -281,8 +239,8 @@ Item {
                 Text {
                     visible: (hud.viewData.name || "").length > 0
                     text: hud.viewData.name || ""
-                    color: hud.theme.ink
-                    font.pixelSize: hud.theme.textSm
+                    color: Theme.ink
+                    font.pixelSize: Theme.textSm
                     font.weight: Font.DemiBold
                     Layout.fillWidth: true
                     elide: Text.ElideRight
@@ -290,8 +248,8 @@ Item {
                 Text {
                     visible: (hud.viewData.classification || "").length > 0
                     text: hud.viewData.classification || ""
-                    color: hud.theme.inkSecondary
-                    font.pixelSize: hud.theme.textXs
+                    color: Theme.inkSecondary
+                    font.pixelSize: Theme.textXs
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                 }
@@ -308,14 +266,14 @@ Item {
                         implicitWidth: stTxt.implicitWidth + 10
                         implicitHeight: 18
                         radius: height / 2
-                        color: modelData === "Wavering" ? hud.theme.dangerSoft : hud.theme.warningSoft
-                        border.color: modelData === "Wavering" ? hud.theme.dangerBorder : hud.theme.warningBorder
+                        color: modelData === "Wavering" ? Theme.dangerSoft : Theme.warningSoft
+                        border.color: modelData === "Wavering" ? Theme.dangerBorder : Theme.warningBorder
                         Text {
                             id: stTxt
                             anchors.centerIn: parent
                             text: modelData
-                            color: modelData === "Wavering" ? hud.theme.modeRecovery : hud.theme.warning
-                            font.pixelSize: hud.theme.textXs
+                            color: modelData === "Wavering" ? Theme.modeRecovery : Theme.warning
+                            font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                         }
                     }
@@ -332,8 +290,8 @@ Item {
             Text {
                 visible: (hud.viewData.rulesSummary || "").length > 0
                 text: hud.viewData.rulesSummary || ""
-                color: hud.theme.inkSecondary
-                font.pixelSize: hud.theme.textXs
+                color: Theme.inkSecondary
+                font.pixelSize: Theme.textXs
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
@@ -375,7 +333,7 @@ Item {
                     x: 0; y: slot.isCorrect ? 3 : 4
                     width: parent.width; height: parent.height
                     radius: height / 2
-                    color: hud.theme.bgShadow
+                    color: Theme.bgShadow
                 }
 
                 Button {
@@ -395,16 +353,16 @@ Item {
                         radius: height / 2
                         color: {
                             if (slot.isCorrect) {
-                                return actionButton.hovered ? hud.theme.dangerSoft : hud.theme.bgGlass
+                                return actionButton.hovered ? Theme.dangerSoft : Theme.bgGlass
                             }
-                            return actionButton.hovered ? hud.theme.bgGlassHover : hud.theme.bgGlass
+                            return actionButton.hovered ? Theme.bgGlassHover : Theme.bgGlass
                         }
                         border.width: 1
                         border.color: {
                             if (slot.isCorrect) {
-                                return actionButton.hovered ? hud.theme.danger : hud.theme.dangerBorder
+                                return actionButton.hovered ? Theme.danger : Theme.dangerBorder
                             }
-                            return actionButton.hovered ? hud.theme.selection : hud.theme.borderGlass
+                            return actionButton.hovered ? Theme.selection : Theme.borderGlass
                         }
                         opacity: actionButton.enabled ? 1 : 0.45
                     }
@@ -414,10 +372,10 @@ Item {
                         Text {
                             text: slot.modelData.label
                             color: slot.isCorrect
-                                   ? hud.theme.modeRecovery
-                                   : (actionButton.hovered ? hud.theme.selection : hud.theme.ink)
-                            font.family: hud.theme.fontBody
-                            font.pixelSize: slot.isCorrect ? hud.theme.textSm : hud.theme.textMd
+                                   ? Theme.modeRecovery
+                                   : (actionButton.hovered ? Theme.selection : Theme.ink)
+                            font.family: Theme.fontBody
+                            font.pixelSize: slot.isCorrect ? Theme.textSm : Theme.textMd
                             font.weight: Font.Medium
                             Layout.fillWidth: true
                             horizontalAlignment: slot.modelData.key ? Text.AlignLeft : Text.AlignHCenter
@@ -427,17 +385,17 @@ Item {
                             visible: slot.modelData.key.length > 0
                             implicitWidth: kbdText.implicitWidth + 8
                             implicitHeight: 18
-                            radius: hud.theme.radiusXs
-                            color: actionButton.hovered ? hud.theme.accentSoft : hud.theme.keycapBg
-                            border.color: actionButton.hovered ? hud.theme.accentBorder : hud.theme.keycapBorder
+                            radius: Theme.radiusXs
+                            color: actionButton.hovered ? Theme.accentSoft : Theme.keycapBg
+                            border.color: actionButton.hovered ? Theme.accentBorder : Theme.keycapBorder
                             opacity: actionButton.enabled ? 1 : 0.45
                             Text {
                                 id: kbdText
                                 anchors.centerIn: parent
                                 text: slot.modelData.key
-                                color: actionButton.hovered ? hud.theme.selection : hud.theme.inkMuted
-                                font.family: hud.theme.fontMono
-                                font.pixelSize: hud.theme.textXs
+                                color: actionButton.hovered ? Theme.selection : Theme.inkMuted
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.textXs
                                 font.weight: Font.DemiBold
                             }
                         }

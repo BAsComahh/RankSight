@@ -18,7 +18,6 @@ import numpy as np
 
 from components.image_io import load_image
 from components.homography import transform_points
-from components.motion_history import LegacyMotionRecorder, SOURCE_COORDINATE_BASIS
 from components.replay_frames import event_frame_key, replay_frame_path
 
 
@@ -59,10 +58,6 @@ class ReplayIndex:
     @property
     def steps(self):
         return deepcopy(self._steps)
-
-    @property
-    def metadata(self):
-        return deepcopy(self._metadata)
 
     def __len__(self):
         return len(self._steps)
@@ -257,47 +252,6 @@ def _rebuild_records(connection, memory, cutoff):
         yield entry
 
 
-def _rebuild_motion(records, original_events, calibrations, metadata):
-    parameters = dict(metadata.get("motion_parameters", {}))
-    for key in ("max_settle_gap_seconds", "min_settle_samples"):
-        parameters.pop(key, None)
-    for kind, parameter in (("translation", "position_tolerance_mm"), ("rotation", "rotation_tolerance_deg")):
-        values = {event["tolerance"] for event in original_events.values() if event.get("kind") == kind and "tolerance" in event}
-        if len(values) > 1:
-            raise ReplayError("Cannot reconstruct history with mixed motion thresholds")
-        if values and parameter not in parameters:
-            parameters[parameter] = values.pop()
-    settle = {event["settle_seconds"] for event in original_events.values() if "settle_seconds" in event}
-    if len(settle) > 1:
-        raise ReplayError("Cannot reconstruct history with mixed settle times")
-    if settle and "settle_seconds" not in parameters:
-        parameters["settle_seconds"] = settle.pop()
-    recorder = LegacyMotionRecorder(**parameters)
-    interruptions = {event["updated_sequence"]: event.get("interruption_reason", "recording_interrupted")
-                     for event in original_events.values() if event.get("status") == "interrupted"}
-    events = {}
-    for entry in records:
-        for unit_id in entry.get("tracking_interruptions", ()):
-            for event in recorder.interrupt_unit(unit_id, entry, "mask_missing"):
-                event["reconstructed_from_source"] = True
-                events[event["event_id"]] = event
-        if entry.get("recovery") is not None:
-            for event in recorder.interrupt_unit(entry["recovery"]["unit_id"], entry, entry["kind"]):
-                event["reconstructed_from_source"] = True
-                events[event["event_id"]] = event
-        if entry["kind"] == "interruption":
-            updates = recorder.interrupt_all(entry, interruptions.get(entry["sequence"], "recording_interrupted"))
-        else:
-            if entry["kind"] in ("registration", "observation", "recalibration", "manual_recovery", "reviewed_recovery", "automatic_recovery") and entry["calibration_version"] not in calibrations:
-                raise ReplayError(f"Calibration v{entry['calibration_version']} required for motion reconstruction is missing")
-            board = calibrations.get(entry["calibration_version"], {}).get("board", {})
-            updates = recorder.observe(entry, source_to_plane=board.get("source_to_plane"))
-        for event in updates:
-            event["reconstructed_from_source"] = True
-            events[event["event_id"]] = event
-    return events
-
-
 def _source_background(observation, calibration, video=None):
     source = observation.get("observation_source", {})
     path = str(video) if video is not None else source.get("video")
@@ -391,19 +345,6 @@ def _read_index(inputs):
             _merge_event(events, event, cutoff)
     for event in inputs.events:
         _merge_event(events, event, cutoff)
-    if (metadata.get("spatial_coordinate_basis") != SOURCE_COORDINATE_BASIS
-            and any(event.get("interruption_reason") == "recalibration" for event in events.values())):
-        if path is not None:
-            try:
-                with _database(path, portable=inputs.video is not None) as (connection, _):
-                    events = _rebuild_motion(_rebuild_records(connection, memory, cutoff), events, calibrations, metadata)
-            except (OSError, sqlite3.Error):
-                if len(memory) != cutoff:
-                    raise
-                events = _rebuild_motion(_rebuild_records(None, memory, cutoff), events, calibrations, metadata)
-        else:
-            events = _rebuild_motion(_rebuild_records(None, memory, cutoff), events, calibrations, metadata)
-        metadata["reconstructed_motion_events"] = True
     completed = [event for event in events.values()
                  if event.get("status") == "completed" and event.get("kind") in ("translation", "rotation")]
     completed.sort(key=lambda event: _event_key(event, cutoff))

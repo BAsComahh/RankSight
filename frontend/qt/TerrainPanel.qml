@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -5,46 +6,23 @@ import QtQuick.Layouts
 Rectangle {
     id: panel
     property bool drawMode: false
-    property int focusedInputs: 0
-    readonly property bool editingFocus: focusedInputs > 0
-    readonly property Theme theme: Theme {}
     readonly property string selectedId: (flow.state && flow.state.selectedTerrainId) ? flow.state.selectedTerrainId : ""
     readonly property var selectedRow: (flow.state && flow.state.selectedTerrain) ? flow.state.selectedTerrain : ({})
-    readonly property var kindOptions: [
-        { value: "blocking", label: "Blocking" },
-        { value: "difficult", label: "Difficult" },
-        { value: "obstacle", label: "Obstacle" },
-        { value: "hill", label: "Hill" },
-        { value: "decorative", label: "Decorative" }
-    ]
-
-    property string editLabel: ""
-    property string editKind: "blocking"
-    property string editHeight: ""
     property bool confirmDelete: false
-    readonly property bool isObstacle: editKind === "obstacle"
 
-    radius: theme.radiusLg
-    color: theme.bgSurface
-    border.color: drawMode ? theme.modeTerrainBorder : theme.border
+    radius: Theme.radiusLg
+    color: Theme.bgSurface
+    border.color: drawMode ? Theme.modeTerrainBorder : Theme.border
 
     function loadSelected() {
         confirmDelete = false
-        if (!selectedId || !selectedRow || !selectedRow.id) {
-            editLabel = ""
-            editKind = "blocking"
-            editHeight = ""
-            return
-        }
-        editLabel = String(selectedRow.label || "")
-        editKind = String(selectedRow.kind || "blocking")
-        editHeight = String(selectedRow.heightRaw || "")
+        terrainFields.load(String(selectedRow.label || ""), String(selectedRow.kind || "blocking"),
+                           String(selectedRow.heightRaw || ""))
     }
 
     onSelectedIdChanged: loadSelected()
     onVisibleChanged: {
         if (!visible) {
-            focusedInputs = 0
             confirmDelete = false
         } else {
             loadSelected()
@@ -67,13 +45,13 @@ Rectangle {
             spacing: 8
             Rectangle {
                 width: 8; height: 8; radius: 4
-                color: panel.theme.modeTerrainDot
+                color: Theme.modeTerrainDot
             }
             Text {
                 text: panel.drawMode ? "Saved terrain" : "Terrain information"
-                color: panel.theme.ink
-                font.family: panel.theme.fontDisplay
-                font.pixelSize: panel.theme.textLg
+                color: Theme.ink
+                font.family: Theme.fontDisplay
+                font.pixelSize: Theme.textLg
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
                 elide: Text.ElideRight
@@ -82,15 +60,15 @@ Rectangle {
                 implicitWidth: countTxt.implicitWidth + 12
                 implicitHeight: 20
                 radius: height / 2
-                color: panel.theme.modeTerrainSoft
-                border.color: panel.theme.modeTerrainBorder
+                color: Theme.modeTerrainSoft
+                border.color: Theme.modeTerrainBorder
                 Text {
                     id: countTxt
                     anchors.centerIn: parent
                     text: String((flow.terrainRows || []).length)
-                    color: panel.theme.modeTerrain
-                    font.family: panel.theme.fontMono
-                    font.pixelSize: panel.theme.textXs
+                    color: Theme.modeTerrain
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.textXs
                     font.weight: Font.DemiBold
                 }
             }
@@ -107,13 +85,13 @@ Rectangle {
         Text {
             visible: panel.drawMode
             text: "Click a saved terrain below to edit attributes or delete it, or click the board to draw a new polygon."
-            color: panel.theme.inkMuted
-            font.pixelSize: panel.theme.textXs
+            color: Theme.inkMuted
+            font.pixelSize: Theme.textXs
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
         }
 
-        Rectangle { Layout.fillWidth: true; height: 1; color: panel.theme.borderSoft }
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSoft }
 
         // Saved terrain list
         ScrollView {
@@ -138,17 +116,17 @@ Rectangle {
                         objectName: "terrainRow_" + modelData.id
                         width: parent.width
                         height: cardBody.implicitHeight + 14
-                        radius: panel.theme.radiusSm
-                        color: isSel ? panel.theme.accentSoft : (rowMouse.containsMouse ? panel.theme.bgElevated : panel.theme.bgSubtle)
+                        radius: Theme.radiusSm
+                        color: isSel ? Theme.accentSoft : (rowMouse.containsMouse ? Theme.bgElevated : Theme.bgSubtle)
                         border.width: isSel ? 1.5 : 1
-                        border.color: isSel ? panel.theme.selection : (rowMouse.containsMouse ? panel.theme.borderStrong : panel.theme.border)
+                        border.color: isSel ? Theme.selection : (rowMouse.containsMouse ? Theme.borderStrong : Theme.border)
                         clip: true
 
                         Rectangle {
                             width: 3.5
                             height: parent.height
                             anchors.left: parent.left
-                            color: tCard.modelData.color || panel.theme.modeTerrainDot
+                            color: tCard.modelData.color || Theme.modeTerrainDot
                         }
 
                         ColumnLayout {
@@ -165,24 +143,24 @@ Rectangle {
                                 spacing: 6
                                 Text {
                                     text: tCard.modelData.label
-                                    color: panel.theme.ink
-                                    font.pixelSize: panel.theme.textSm
+                                    color: Theme.ink
+                                    font.pixelSize: Theme.textSm
                                     font.weight: Font.DemiBold
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                 }
                                 Text {
                                     text: tCard.modelData.id
-                                    color: tCard.isSel ? panel.theme.selection : panel.theme.inkMuted
-                                    font.family: panel.theme.fontMono
+                                    color: tCard.isSel ? Theme.selection : Theme.inkMuted
+                                    font.family: Theme.fontMono
                                     font.pixelSize: 10
                                 }
                             }
 
                             Text {
                                 text: tCard.modelData.kindLabel + " · H " + tCard.modelData.heightText + " · " + tCard.modelData.areaText
-                                color: panel.theme.inkSecondary
-                                font.pixelSize: panel.theme.textXs
+                                color: Theme.inkSecondary
+                                font.pixelSize: Theme.textXs
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
                             }
@@ -202,8 +180,8 @@ Rectangle {
                     visible: (flow.terrainRows || []).length === 0
                     width: parent.width
                     text: "No terrain saved yet. Click ≥ 3 vertices on the board, then click Save polygon."
-                    color: panel.theme.inkMuted
-                    font.pixelSize: panel.theme.textXs
+                    color: Theme.inkMuted
+                    font.pixelSize: Theme.textXs
                     wrapMode: Text.WordWrap
                 }
             }
@@ -214,7 +192,7 @@ Rectangle {
             visible: panel.selectedId.length > 0
             Layout.fillWidth: true
             height: 1
-            color: panel.theme.borderSoft
+            color: Theme.borderSoft
         }
 
         ScrollView {
@@ -233,9 +211,9 @@ Rectangle {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: metaRow.implicitHeight + 12
-                    radius: panel.theme.radiusSm
-                    color: panel.theme.bgSubtle
-                    border.color: panel.theme.borderSoft
+                    radius: Theme.radiusSm
+                    color: Theme.bgSubtle
+                    border.color: Theme.borderSoft
                     RowLayout {
                         id: metaRow
                         anchors.fill: parent
@@ -243,127 +221,30 @@ Rectangle {
                         spacing: 6
                         Rectangle {
                             width: 8; height: 8; radius: 4
-                            color: (panel.selectedRow && panel.selectedRow.color) ? panel.selectedRow.color : panel.theme.modeTerrainDot
+                            color: (panel.selectedRow && panel.selectedRow.color) ? panel.selectedRow.color : Theme.modeTerrainDot
                         }
                         Text {
                             text: panel.selectedId + " · " + ((panel.selectedRow && panel.selectedRow.areaText) ? panel.selectedRow.areaText : "")
-                            color: panel.theme.inkSecondary
-                            font.family: panel.theme.fontMono
-                            font.pixelSize: panel.theme.textXs
+                            color: Theme.inkSecondary
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.textXs
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                         }
                     }
                 }
 
-                // Label input
-                ColumnLayout {
+                TerrainFields {
+                    id: terrainFields
+                    editing: true
                     Layout.fillWidth: true
-                    spacing: 4
-                    Text {
-                        text: "Label"
-                        color: panel.theme.inkSecondary
-                        font.pixelSize: panel.theme.textXs
-                        font.weight: Font.DemiBold
-                    }
-                    ConsoleTextField {
-                        fieldTheme: panel.theme
-                        id: labelField
-                        objectName: "terrainEditLabel"
-                        Layout.fillWidth: true
-                        text: panel.editLabel
-                        selectByMouse: true
-                        placeholderText: "e.g. Forest, Ruin, Hill"
-                        onActiveFocusChanged: {
-                            if (activeFocus) panel.focusedInputs += 1
-                            else panel.focusedInputs = Math.max(0, panel.focusedInputs - 1)
-                        }
-                        onTextEdited: panel.editLabel = text
-                    }
-                }
-
-                // Kind selector
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-                    Text {
-                        text: "Terrain kind"
-                        color: panel.theme.inkSecondary
-                        font.pixelSize: panel.theme.textXs
-                        font.weight: Font.DemiBold
-                    }
-                    ConsoleComboBox {
-                        id: kindCombo
-                        objectName: "terrainEditKind"
-                        Layout.fillWidth: true
-                        model: panel.kindOptions.map(opt => opt.label)
-                        currentIndex: {
-                            for (let i = 0; i < panel.kindOptions.length; i++) {
-                                if (panel.kindOptions[i].value === panel.editKind) return i
-                            }
-                            return 0
-                        }
-                        onActivated: idx => {
-                            if (idx >= 0 && idx < panel.kindOptions.length) {
-                                const nextKind = panel.kindOptions[idx].value
-                                const wasObstacle = panel.editKind === "obstacle"
-                                panel.editKind = nextKind
-                                if (nextKind === "obstacle") panel.editHeight = "1"
-                                else if (wasObstacle && panel.editHeight === "1") panel.editHeight = ""
-                            }
-                        }
-                    }
-                }
-
-                // Height input
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-                    Text {
-                        text: panel.isObstacle ? "Rule height (fixed for Obstacle)" : "Rule height (optional)"
-                        color: panel.theme.inkSecondary
-                        font.pixelSize: panel.theme.textXs
-                        font.weight: Font.DemiBold
-                    }
-                    ConsoleTextField {
-                        fieldTheme: panel.theme
-                        fieldBackground: panel.isObstacle ? panel.theme.bgSubtle : panel.theme.bgTrack
-                        emphasizeFocus: !panel.isObstacle
-                        id: heightField
-                        objectName: "terrainEditHeight"
-                        Layout.fillWidth: true
-                        text: panel.isObstacle ? "1" : panel.editHeight
-                        readOnly: panel.isObstacle
-                        selectByMouse: true
-                        color: panel.isObstacle ? panel.theme.inkMuted : panel.theme.ink
-                        placeholderText: "Leave empty if unknown"
-                        onActiveFocusChanged: {
-                            if (activeFocus) panel.focusedInputs += 1
-                            else panel.focusedInputs = Math.max(0, panel.focusedInputs - 1)
-                        }
-                        onTextEdited: if (!panel.isObstacle) panel.editHeight = text
-                    }
                 }
             }
         }
 
-        // Validation error banner
-        Rectangle {
-            visible: panel.selectedId.length > 0 && flow.formError.length > 0
-            Layout.fillWidth: true
-            implicitHeight: errTxt.implicitHeight + 12
-            radius: panel.theme.radiusSm
-            color: panel.theme.dangerSoft
-            border.color: panel.theme.dangerBorder
-            Text {
-                id: errTxt
-                anchors.fill: parent
-                anchors.margins: 6
-                text: flow.formError
-                color: panel.theme.modeRecovery
-                wrapMode: Text.WordWrap
-                font.pixelSize: panel.theme.textXs
-            }
+        ErrorBanner {
+            visible: panel.selectedId.length > 0 && message.length > 0
+            message: flow.formError
         }
 
         // Inline two-step delete confirmation banner
@@ -371,9 +252,9 @@ Rectangle {
             visible: panel.selectedId.length > 0 && panel.confirmDelete
             Layout.fillWidth: true
             implicitHeight: delConfirmCol.implicitHeight + 14
-            radius: panel.theme.radiusSm
-            color: panel.theme.dangerSoft
-            border.color: panel.theme.dangerBorder
+            radius: Theme.radiusSm
+            color: Theme.dangerSoft
+            border.color: Theme.dangerBorder
             ColumnLayout {
                 id: delConfirmCol
                 anchors.fill: parent
@@ -381,8 +262,8 @@ Rectangle {
                 spacing: 6
                 Text {
                     text: "Delete " + panel.selectedId + " (" + ((panel.selectedRow && panel.selectedRow.label) ? panel.selectedRow.label : "terrain") + ")?"
-                    color: panel.theme.ink
-                    font.pixelSize: panel.theme.textXs
+                    color: Theme.ink
+                    font.pixelSize: Theme.textXs
                     font.weight: Font.DemiBold
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
@@ -431,7 +312,7 @@ Rectangle {
                 text: "Save"
                 primary: true
                 Layout.fillWidth: true
-                onClicked: flow.saveTerrainEdit(panel.selectedId, panel.editLabel, panel.editKind, panel.editHeight)
+                onClicked: flow.saveTerrain(terrainFields.values(), panel.selectedId)
             }
         }
     }

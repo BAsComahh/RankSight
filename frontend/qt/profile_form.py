@@ -3,6 +3,21 @@ from collections.abc import Mapping
 import re
 
 
+_COMBAT_STATS = (
+    ("Sp", "speed_in"), ("Me", "melee"), ("Sh", "shooting"), ("De", "defence"),
+    ("US", "unit_strength"), ("Att", "attacks"), ("Ne", "nerve"), ("Ht", "height"),
+)
+
+
+def combat_stats(values):
+    rows = []
+    for label, key in _COMBAT_STATS:
+        value = values.get(key)
+        text = "—" if value is None else f"{value:g}″" if key == "speed_in" else str(value)
+        rows.append(dict(label=label, value=text))
+    return rows
+
+
 def catalog_rows(roster, catalog, values):
     def records(entries):
         return [entry for entry in entries if isinstance(entry, Mapping)] if isinstance(entries, (list, tuple)) else []
@@ -43,22 +58,8 @@ def catalog_rows(roster, catalog, values):
     profile = "\n".join(filter(None, (heading, catalog.get("classification"))))
     if profile:
         rows.append(row("Unit profile", profile))
-    fmt = lambda value: "—" if value is None else str(value)
-    speed = values.get("speed_in")
-    speed_text = "—" if speed is None else f"{speed:g}″"
-    stat_keys = ("speed_in", "melee", "shooting", "defence", "unit_strength", "attacks", "nerve", "height")
-    if any(key in values for key in stat_keys):
-        stat_strip = [
-            dict(label="Sp", value=speed_text),
-            dict(label="Me", value=fmt(values.get("melee"))),
-            dict(label="Sh", value=fmt(values.get("shooting"))),
-            dict(label="De", value=fmt(values.get("defence"))),
-            dict(label="US", value=fmt(values.get("unit_strength"))),
-            dict(label="Att", value=fmt(values.get("attacks"))),
-            dict(label="Ne", value=fmt(values.get("nerve"))),
-            dict(label="Ht", value=fmt(values.get("height"))),
-        ]
-        rows.append(("", "Combat stats", stat_strip, "stats", None))
+    if any(key in values for _, key in _COMBAT_STATS):
+        rows.append(("", "Combat stats", combat_stats(values), "stats", None))
     summary, rows = rows, []
     if traits := values.get("traits"):
         rows.append(row("Traits", ", ".join(map(str, traits)) if isinstance(traits, (list, tuple)) else str(traits)))

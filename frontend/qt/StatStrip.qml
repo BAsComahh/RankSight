@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Layouts
 
@@ -5,16 +6,15 @@ Rectangle {
     id: strip
     property var stats: []
     property bool compact: false
-    readonly property Theme theme: Theme {}
     readonly property int headerHeight: compact ? 20 : 22
     readonly property int valueHeight: compact ? 24 : 26
 
     implicitHeight: headerHeight + 1 + valueHeight
     Layout.preferredHeight: implicitHeight
     Layout.minimumHeight: implicitHeight
-    radius: theme.radiusSm
-    color: theme.bgTrack
-    border.color: theme.borderSoft
+    radius: Theme.radiusSm
+    color: Theme.bgTrack
+    border.color: Theme.borderSoft
     clip: true
 
     Column {
@@ -44,16 +44,16 @@ Rectangle {
                         anchors.topMargin: 3
                         anchors.bottomMargin: 2
                         width: 1
-                        color: strip.theme.borderSoft
+                        color: Theme.borderSoft
                         opacity: 0.65
                     }
 
                     Text {
                         anchors.centerIn: parent
                         text: headerCell.modelData.label || ""
-                        color: strip.theme.inkSecondary
-                        font.family: strip.theme.fontBody
-                        font.pixelSize: strip.theme.textXs
+                        color: Theme.inkSecondary
+                        font.family: Theme.fontBody
+                        font.pixelSize: Theme.textXs
                         font.weight: Font.DemiBold
                     }
                 }
@@ -63,7 +63,7 @@ Rectangle {
         Rectangle {
             width: parent.width
             height: 1
-            color: strip.theme.border
+            color: Theme.border
         }
 
         // Tabular stat values row
@@ -89,7 +89,7 @@ Rectangle {
                         anchors.topMargin: 2
                         anchors.bottomMargin: 3
                         width: 1
-                        color: strip.theme.borderSoft
+                        color: Theme.borderSoft
                         opacity: 0.65
                     }
 
@@ -98,9 +98,9 @@ Rectangle {
                         anchors.centerIn: parent
                         text: valueCell.modelData.value || "—"
                         color: (valueCell.modelData.value || "—") === "—"
-                               ? strip.theme.inkMuted : strip.theme.ink
-                        font.family: strip.theme.fontMono
-                        font.pixelSize: strip.compact ? strip.theme.textSm : strip.theme.textMd
+                               ? Theme.inkMuted : Theme.ink
+                        font.family: Theme.fontMono
+                        font.pixelSize: strip.compact ? Theme.textSm : Theme.textMd
                         font.weight: Font.DemiBold
                     }
                 }

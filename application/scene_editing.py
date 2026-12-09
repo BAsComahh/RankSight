@@ -83,7 +83,6 @@ class SceneEditing:
         current.overlay_epoch += 1
         session.invalidate_trays((obj,))
         data.rules.fronts.pop(obj, None)
-        worker.facing_states.pop(obj, None)
         session._geometry_visible = session._visible_geometry_ids()
         self.geometry.invalidate()
         session.mark_changed()

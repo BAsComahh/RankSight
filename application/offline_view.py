@@ -1,6 +1,5 @@
 """Read-only Qt application boundary for a completed or partial offline result."""
 from bisect import bisect_right
-from dataclasses import fields
 import json
 from math import floor, isfinite
 from numbers import Real
@@ -17,9 +16,9 @@ from components.replay import ReplayInputs
 from components.tracking.status import UnitTracking
 from components.video_io import VideoSource
 from .contracts import (command, FrameRef, MatchSnapshot, BoardSnapshot, CurrentSnapshot,
-                        RosterSnapshot, RulesSnapshot, TrackingSnapshot, freeze)
+                        RosterSnapshot, RulesSnapshot, TrackingSnapshot, freeze, freeze_fields)
 from .geometry import GeometryQueries
-from .offline import MANIFEST, video_identity
+from .offline import MANIFEST, read_packed_sample, unpack_sample_masks, video_identity
 from .replay import Replay
 
 
@@ -59,12 +58,8 @@ class OfflineViewer:
         board.image_to_plane = np.asarray(board.image_to_plane, dtype=float)
         self.data.rules.terrain = manifest["rules"]["terrain"]
         self.data.rules.track_facing = manifest["rules"]["facing_tracking_enabled"]
-        roster = self.data.units
-        self._roster = RosterSnapshot(types=freeze(roster.types), payload=freeze(roster.payload), source=roster.source,
-                                      units=freeze(roster.units), bindings=freeze(roster.bindings), counters=freeze(roster.counters),
-                                      next_ids=freeze({key: roster.next_unit_id(key) for key in roster.types}),
-                                      registration_entries=roster.registration_entries)
-        self._board = BoardSnapshot(**{f.name: freeze(getattr(board, f.name)) for f in fields(BoardSnapshot)})
+        self._roster = RosterSnapshot.from_roster(self.data.units)
+        self._board = freeze_fields(board, BoardSnapshot)
         self._recovery = freeze(dict(active=False, busy=False, committing=False, candidate_generation=0,
                                      preview_revision=0, preview=None, review_unit_id=None, labels=(), note=""))
         self._revision = 0
@@ -122,16 +117,13 @@ class OfflineViewer:
             entry = self.samples[slot]
             path = self.root / "samples" / f"{entry['second']:06d}.npz"
             try:
-                with np.load(path, allow_pickle=False) as packed:
-                    row = json.loads(packed["row"].tobytes().decode("utf-8"))
-                    ids = row["ids"]
-                    bits = packed["bits"]
-                    shape = tuple(row["shape"])
-                    if (shape != (len(ids), *self.data.board.homography["output_size"][::-1])
-                            or len(set(ids)) != len(ids) or any(type(obj) is not int or obj < 1 for obj in ids)
-                            or bits.dtype != np.uint8 or bits.size != (int(np.prod(shape)) + 7) // 8):
-                        raise ValueError(f"Invalid offline masks in {path.name}")
-                    masks = np.unpackbits(bits, count=int(np.prod(shape))).reshape(shape).astype(bool)
+                row, bits = read_packed_sample(path)
+                ids, shape = row["ids"], tuple(row["shape"])
+                if (shape != (len(ids), *self.data.board.homography["output_size"][::-1])
+                        or len(set(ids)) != len(ids) or any(type(obj) is not int or obj < 1 for obj in ids)
+                        or bits.dtype != np.uint8 or bits.size != (int(np.prod(shape)) + 7) // 8):
+                    raise ValueError(f"Invalid offline masks in {path.name}")
+                masks = unpack_sample_masks(bits, shape).astype(bool)
             except BadZipFile as error:
                 raise ValueError(f"Cannot read offline sample {path.name}: damaged or truncated ZIP archive.") from error
             metadata = row["metadata"]
@@ -246,17 +238,14 @@ class OfflineViewer:
         self._snapshot = MatchSnapshot(
             revision=self._revision, stage="playback", mode="replay" if self.replay.active else "live",
             source_ref=source_ref, source_image=freeze(self._raw), observation_ref=observation_ref, board=self._board,
-            current=CurrentSnapshot(**{f.name: freeze(getattr(current, f.name)) for f in fields(CurrentSnapshot)}),
+            current=freeze_fields(current, CurrentSnapshot),
             units=self._roster, rules=RulesSnapshot(freeze(self.data.rules.fronts), freeze(self.data.rules.terrain),
                                                    self.data.rules.track_facing),
-            tracking=freeze({uid: TrackingSnapshot(**{f.name: freeze(getattr(state, f.name))
-                                                      for f in fields(TrackingSnapshot)})
+            tracking=freeze({uid: freeze_fields(state, TrackingSnapshot)
                              for uid,state in self.data.tracking.items()}),
-            reference_folder=self.root, fps=self.fps,
-            end_index=min(self._grid_frame(self.duration), self.source.frame_count - 1),
-            playing=self._playing, pending_play=False, closed=self.closed, registration_locked=True,
-            startup_ready=True, model_failed=False, model_loaded=False, tracker_name="edgetam",
-            tracker_initialized=False, facing_error=None, load_progress=None, inference_fps=1,
+            reference_folder=self.root, playing=self._playing, pending_play=False, registration_locked=True,
+            startup_ready=True, model_failed=False, tracker_name="edgetam",
+            tracker_initialized=False, load_progress=None, inference_fps=1,
             history_warning=None, tray_status="ON" if current.prediction["trays"] else "NO FIT",
             note=note, registration_prompts=(), recovery=self._recovery)
         return self._snapshot

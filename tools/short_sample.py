@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from application import config, offline
+from application import offline
 from application.offline_rebuild import _load_sample
 from application.registration_archive import read_archive
 from components.homography.geometry import homography_matrix
@@ -144,7 +144,6 @@ def save_seed(output, video, frame, metadata, masks, roster, board, terrain):
     prediction = {"object_ids": list(masks), "masks": np.stack(list(masks.values())).astype(bool)}
     rules = RuleState()
     rules.terrain = terrain
-    rules.track_facing = config.FACING_TRACKING_ENABLED
     metadata.update(
         object_ids=prediction["object_ids"], clicks=[], manual_masks=[], session_frame=0,
         display_video_frame=metadata["frame_index"], registration_complete=True,

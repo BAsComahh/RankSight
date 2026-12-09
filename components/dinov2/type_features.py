@@ -1,17 +1,11 @@
-"""Replace type features from one completed registration without stale samples."""
+"""Load labelled cutouts from a completed registration."""
 
-from datetime import datetime, timezone
 from io import BytesIO
 import hashlib
 import json
 from pathlib import Path
 
-import numpy as np
 from PIL import Image
-
-from components.file_io import atomic_write_file
-
-from .extractor import DinoV2Extractor, normalize_rows
 
 
 def _read_json(path):
@@ -36,7 +30,7 @@ def load_references(reference_dir, *, image_cache=None):
     root = Path(reference_dir).resolve()
     registration = _read_json(root / "prompts.json")
     if registration.get("registration_complete") is not True:
-        raise ValueError("Finish registration with S or Finish + play before updating type features")
+        raise ValueError("Finish registration with S or Finish + play before loading references")
     entries = _read_json(root / "instances.json").get("instances")
     if not isinstance(entries, list):
         raise ValueError("instances.json must contain an instances list")
@@ -84,54 +78,8 @@ def load_references(reference_dir, *, image_cache=None):
                         "cutout_sha256": digest,
                         "unit": info.get("unit", {}), "unit_type": info.get("unit_type", {})})
     if not samples:
-        raise ValueError("No labelled, non-empty references; existing feature file was not changed")
+        raise ValueError("No labelled, non-empty references")
     if image_cache is not None:
         image_cache.clear()
         image_cache.update(loaded)
     return root, images, samples, skipped
-
-
-def update_type_features(reference_dir, output=None, *, extractor=None, batch_size=8):
-    """Recompute samples/type prototypes and atomically replace a single NPZ file.
-
-    The supplied completed registration is authoritative. This does not append
-    previous views, retain removed types or modify the DINOv2 model weights.
-    """
-    if batch_size < 1:
-        raise ValueError("batch_size must be positive")
-    root, images, samples, skipped = load_references(reference_dir)
-    output = Path(output).resolve() if output is not None else root / "type_features.npz"
-    if output.suffix.lower() != ".npz":
-        raise ValueError("Feature output must have an .npz extension")
-    extractor = extractor or DinoV2Extractor()
-    sample_features = normalize_rows(extractor.encode(images, batch_size=batch_size))
-    if len(sample_features) != len(samples):
-        raise ValueError("The number of feature vectors must match the reference samples")
-    type_ids = sorted({sample["type_id"] for sample in samples})
-    groups = [[sample["row"] for sample in samples if sample["type_id"] == type_id] for type_id in type_ids]
-    type_features = normalize_rows(np.stack([sample_features[rows].mean(axis=0) for rows in groups]))
-    metadata = {"format_version": 1, "updated_at": datetime.now(timezone.utc).isoformat(),
-                "update_mode": "replace", "reference_dir": str(root), **extractor.metadata(),
-                "samples": samples, "skipped": skipped,
-                "types": [{"type_id": key, "row": index, "sample_rows": rows, "sample_count": len(rows)}
-                          for index, (key, rows) in enumerate(zip(type_ids, groups))],
-                "type_aggregation": "l2_normalized_mean_of_normalized_sample_cls"}
-    atomic_write_file(
-        output,
-        lambda stream: np.savez_compressed(
-            stream, sample_features=sample_features, type_features=type_features,
-            sample_unit_ids=np.asarray([s["unit_id"] for s in samples]),
-            sample_type_ids=np.asarray([s["type_id"] for s in samples]), type_ids=np.asarray(type_ids),
-            metadata=np.asarray(json.dumps(metadata, ensure_ascii=False))),
-        mode="wb", prefix=".features_", suffix=".npz", posix_private=True,
-    )
-    return output
-
-
-def load_type_features(path):
-    """Load vectors and embedded JSON metadata without pickle."""
-    with np.load(path, allow_pickle=False) as archive:
-        result = {key: archive[key].copy() for key in
-                  ("sample_features", "type_features", "sample_unit_ids", "sample_type_ids", "type_ids")}
-        result["metadata"] = json.loads(str(archive["metadata"].item()))
-    return result

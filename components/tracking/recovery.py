@@ -67,8 +67,7 @@ def validate_overlap_limit(overlap_limit):
 
 
 def evaluate_candidate_overlap(mask, normal_masks, occupied=None, *, overlap_limit=0.0):
-    """Evaluate an automatic candidate and return its unoccupied prompt when allowed."""
-    overlap_limit = validate_overlap_limit(overlap_limit)
+    """Return the candidate overlap and unoccupied prompt for a validated limit."""
     original_area = int(np.count_nonzero(mask))
     stats = dict(original_area=original_area, union_overlap_pixels=0, union_overlap_ratio=0.0,
                  max_neighbor_ratio=0.0, max_neighbor_id=None, prompt_area=0)

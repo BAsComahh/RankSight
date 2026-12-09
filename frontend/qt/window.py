@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonType
 from PySide6.QtQuickControls2 import QQuickStyle
 
 from .bridge import MatchBridge
@@ -37,13 +37,21 @@ _WINDOWS_FONTS = (
 )
 
 
+_THEME_URL = QUrl.fromLocalFile(str(Path(__file__).with_name("Theme.qml")))
+_theme_registered = False
+
+
 def create_window(app, match, *, visible=True, preview_width=960):
+    global _theme_registered
+    if not _theme_registered:
+        QQuickStyle.setStyle("Basic")
+        qmlRegisterSingletonType(_THEME_URL, "MatchTheme", 1, 0, "Theme")
+        _theme_registered = True
     fonts_dir = Path("C:/Windows/Fonts")
     for filename in _WINDOWS_FONTS:
         font_path = fonts_dir / filename
         if font_path.is_file():
             QFontDatabase.addApplicationFont(str(font_path))
-    QQuickStyle.setStyle("Basic")
     bridge = MatchBridge(match)
     engine = QQmlApplicationEngine()
     engine.addImageProvider("match", bridge.images)

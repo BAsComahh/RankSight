@@ -12,7 +12,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
-from components.file_io import rename_path
+from components.file_io import compact_json, rename_path
 from components.history import SCHEMA_VERSION
 from components.homography import transform_points
 from components.motion_history import MotionRecorder
@@ -21,17 +21,15 @@ from components.replay_frames import event_frame_key, replay_frame_score, save_r
 from components.video_io import VideoSource
 
 from .config import MOTION_PARAMETERS
-from .offline import MANIFEST, _json, _publish, video_identity
+from .offline import MANIFEST, _publish, read_packed_sample, unpack_sample_masks, video_identity
 
 
 def _load_sample(path):
-    with np.load(path, allow_pickle=False) as archive:
-        row = json.loads(archive["row"].tobytes())
-        bits = archive["bits"]
+    row, bits = read_packed_sample(path)
     shape = tuple(row["shape"])
     if len(shape) != 3 or shape[0] != len(row["ids"]) or len(set(row["ids"])) != shape[0]:
         raise ValueError(f"Invalid masks in {path.name}")
-    return row, bits, np.unpackbits(bits, count=int(np.prod(shape))).reshape(shape)
+    return row, bits, unpack_sample_masks(bits, shape)
 
 
 def _filter_samples(root, manifest, min_mask_iou, unit_ids):
@@ -74,7 +72,7 @@ def _filter_samples(root, manifest, min_mask_iou, unit_ids):
                 last_accepted[unit_id] = position
         if changed:
             np.savez_compressed(path, bits=bits,
-                                row=np.frombuffer(_json(row).encode("utf-8"), dtype=np.uint8))
+                                row=np.frombuffer(compact_json(row).encode("utf-8"), dtype=np.uint8))
         samples[index] = (path, version, scores)
     return samples, dict(sorted(rejected.items()))
 
@@ -137,13 +135,13 @@ def _rebuild_database(path, manifest, samples, min_mask_iou):
                 if (score[0] if score else 0.0) < min_mask_iou:
                     unit.update(corners_mm=None, corners_source=None, center_source=None,
                                 position_status="unavailable")
-                    rejected_units.append((_json(unit), unit_id, sequence))
+                    rejected_units.append((compact_json(unit), unit_id, sequence))
                 else:
                     scores[unit_id] = score
 
             updates = recorder.observe(entry, source_to_plane=board["source_to_plane"], frame_score=scores.get)
             entry["motion_event_ids"] = [event["event_id"] for event in updates]
-            headers.append((_json({key: value for key, value in entry.items() if key != "units"}), sequence))
+            headers.append((compact_json({key: value for key, value in entry.items() if key != "units"}), sequence))
             events.extend(updates)
             if entry["kind"] == "registration":
                 frames[(version, sequence)] = index
@@ -167,20 +165,20 @@ def _rebuild_database(path, manifest, samples, min_mask_iou):
             connection.execute("DELETE FROM unit_history WHERE sequence>?", (cutoff,))
             connection.execute("DELETE FROM observations WHERE sequence>?", (cutoff,))
             connection.execute("""INSERT INTO metadata VALUES ('motion_parameters', ?)
-                ON CONFLICT(key) DO UPDATE SET payload=excluded.payload""", (_json(recorder.parameters),))
+                ON CONFLICT(key) DO UPDATE SET payload=excluded.payload""", (compact_json(recorder.parameters),))
             connection.executemany("UPDATE observations SET payload=? WHERE sequence=?", headers)
             connection.executemany("UPDATE unit_history SET payload=? WHERE unit_id=? AND sequence=?", rejected_units)
             if closing_entry is not None:
                 sequence, stamp = closing_entry["sequence"], closing_entry["timestamp_seconds"]
                 units = closing_entry.pop("units")
                 connection.execute("INSERT INTO observations VALUES (?, ?, ?, ?)",
-                                   (sequence, stamp, closing_entry["calibration_version"], _json(closing_entry)))
+                                   (sequence, stamp, closing_entry["calibration_version"], compact_json(closing_entry)))
                 connection.executemany("INSERT INTO unit_history VALUES (?, ?, ?, ?)",
-                                       [(uid, sequence, stamp, _json(unit)) for uid, unit in units.items()])
+                                       [(uid, sequence, stamp, compact_json(unit)) for uid, unit in units.items()])
             connection.executemany("INSERT INTO motion_events VALUES (?, ?, ?, ?, ?, ?, ?)", [
                 (event["event_id"], event["unit_id"], event["kind"], event["start"]["timestamp_seconds"],
                  event.get("settled_since_seconds", event["end"]["timestamp_seconds"]),
-                 event["updated_sequence"], _json(event)) for event in events])
+                 event["updated_sequence"], compact_json(event)) for event in events])
         if connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise ValueError("Derived history failed SQLite quick_check")
         if connection.execute("PRAGMA foreign_key_check").fetchone():

@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Layouts
 
@@ -8,7 +9,6 @@ Item {
     property string targetUnitId: ""
     property string selectedTerrainId: ""
     property int hoverObjectId: -1
-    readonly property Theme theme: Theme {}
 
     Repeater {
         model: badgeLayer.badges
@@ -33,17 +33,17 @@ Item {
             y: Math.max(2, Math.min(badgeLayer.height - height - 2,
                (modelData.y + modelData.h * 0.5) * badgeLayer.height - height * 0.5))
             radius: height / 2
-            color: isDropHover ? badgeLayer.theme.badgeDropFill
-                 : isSelected ? badgeLayer.theme.badgeSelectedFill
-                 : isNeedsWork ? badgeLayer.theme.badgeNeedsWorkFill
-                 : (isTerrain ? badgeLayer.theme.badgeTerrainFill : badgeLayer.theme.badgeFill)
+            color: isDropHover ? Theme.badgeDropFill
+                 : isSelected ? Theme.badgeSelectedFill
+                 : isNeedsWork ? Theme.badgeNeedsWorkFill
+                 : (isTerrain ? Theme.badgeTerrainFill : Theme.badgeFill)
             border.width: isDropHover ? 2 : (isSelected || isTarget || isNeedsWork) ? 1.5 : 1
             border.color: isDropHover ? "#36d399"
-                        : isSelected ? badgeLayer.theme.overlaySelection
+                        : isSelected ? Theme.overlaySelection
                         : isTarget ? "#36d399"
                         : isNeedsWork ? "#ff9150"
                         : !isUnit ? modelData.border
-                        : badgeLayer.theme.badgeBorder
+                        : Theme.badgeBorder
 
             RowLayout {
                 id: row
@@ -60,8 +60,8 @@ Item {
 
                 Text {
                     text: pill.modelData.text
-                    color: pill.isSelected ? badgeLayer.theme.overlaySelection : badgeLayer.theme.badgeInk
-                    font.family: badgeLayer.theme.fontBody
+                    color: pill.isSelected ? Theme.overlaySelection : Theme.badgeInk
+                    font.family: Theme.fontBody
                     font.pixelSize: Math.max(10, Math.min(12, Math.round(pill.height * 0.55)))
                     font.weight: Font.DemiBold
                 }

@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -11,7 +12,6 @@ Rectangle {
     signal recoverRequested(string unitId)
     signal removeRequested(string unitId, int generation)
     signal restoreRequested(string unitId, int generation)
-    readonly property Theme theme: Theme {}
     readonly property int generation: viewData.generation
     property string confirmingUnit: ""
     property int confirmingGeneration: -1
@@ -35,9 +35,9 @@ Rectangle {
         removedOpen = false
     }
 
-    radius: theme.radiusLg
-    color: theme.bgSurface
-    border.color: theme.border
+    radius: Theme.radiusLg
+    color: Theme.bgSurface
+    border.color: Theme.border
 
     component Card: Rectangle {
         id: card
@@ -48,14 +48,14 @@ Rectangle {
         readonly property bool selected: !removed && panel.selectedUnit === row.unitId
         readonly property bool confirming: panel.confirmingGeneration === panel.generation
                                            && panel.confirmingUnit === row.unitId
-        readonly property color sideColor: row.side === "B" ? panel.theme.sideB : panel.theme.sideA
+        readonly property color sideColor: row.side === "B" ? Theme.sideB : Theme.sideA
         width: parent.width
         height: contents.implicitHeight + 14
-        radius: panel.theme.radiusMd
-        color: danger ? panel.theme.dangerSoft : warning ? panel.theme.warningSoft
-                      : selected ? panel.theme.accentSoft : panel.theme.bgSubtle
-        border.color: danger ? panel.theme.dangerBorder : warning ? panel.theme.warningBorder
-                             : selected ? panel.theme.accentBorder : panel.theme.border
+        radius: Theme.radiusMd
+        color: danger ? Theme.dangerSoft : warning ? Theme.warningSoft
+                      : selected ? Theme.accentSoft : Theme.bgSubtle
+        border.color: danger ? Theme.dangerBorder : warning ? Theme.warningBorder
+                             : selected ? Theme.accentBorder : Theme.border
         clip: true
 
         Rectangle {
@@ -64,7 +64,7 @@ Rectangle {
             width: 3
             height: parent.height - 10
             radius: 1.5
-            color: card.removed ? panel.theme.borderStrong : card.sideColor
+            color: card.removed ? Theme.borderStrong : card.sideColor
         }
 
         ColumnLayout {
@@ -92,8 +92,8 @@ Rectangle {
                         width: parent.width
                         text: card.row.unitId + "  " + card.row.name
                         elide: Text.ElideRight
-                        color: card.removed ? panel.theme.inkMuted : panel.theme.ink
-                        font.pixelSize: panel.theme.textSm
+                        color: card.removed ? Theme.inkMuted : Theme.ink
+                        font.pixelSize: Theme.textSm
                         font.weight: Font.DemiBold
                     }
                     Text {
@@ -101,8 +101,8 @@ Rectangle {
                         width: parent.width
                         text: card.row.statusText
                         wrapMode: Text.Wrap
-                        color: card.danger ? panel.theme.modeRecovery : card.warning ? panel.theme.warning : panel.theme.inkSecondary
-                        font.pixelSize: panel.theme.textXs
+                        color: card.danger ? Theme.modeRecovery : card.warning ? Theme.warning : Theme.inkSecondary
+                        font.pixelSize: Theme.textXs
                     }
                 }
                 ToolTip.visible: hovered && card.row.details.length > 0
@@ -170,17 +170,17 @@ Rectangle {
             Layout.fillWidth: true
             Text {
                 text: "Live Units"
-                color: panel.theme.ink
-                font.family: panel.theme.fontDisplay
-                font.pixelSize: panel.theme.textLg
+                color: Theme.ink
+                font.family: Theme.fontDisplay
+                font.pixelSize: Theme.textLg
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
             }
             Text {
                 text: String(panel.viewData.totalCount)
-                color: panel.theme.inkSecondary
-                font.family: panel.theme.fontMono
-                font.pixelSize: panel.theme.textXs
+                color: Theme.inkSecondary
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.textXs
             }
         }
 
@@ -208,8 +208,8 @@ Rectangle {
                         spacing: 5
                         Text {
                             text: "List " + group.modelData
-                            color: group.modelData === "A" ? panel.theme.sideA : panel.theme.sideB
-                            font.pixelSize: panel.theme.textSm
+                            color: group.modelData === "A" ? Theme.sideA : Theme.sideB
+                            font.pixelSize: Theme.textSm
                             font.weight: Font.DemiBold
                         }
                         Repeater {

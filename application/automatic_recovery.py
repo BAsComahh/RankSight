@@ -26,10 +26,10 @@ def _search_diagnostics(row):
 
 
 def create_automatic_recovery(session, auto_recovery_retry_delays=(), review_candidate_ttl=None, *,
-                              dormant_stop_propagation=False, tracker="edgetam"):
+                              dormant_stop_propagation=False):
     from .recovery_policy import ExperimentalRecovery, validate_policy
     delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl,
-                                  dormant_stop_propagation=dormant_stop_propagation, tracker=tracker)
+                                  dormant_stop_propagation=dormant_stop_propagation)
     if delays or ttl is not None:
         return ExperimentalRecovery(session, delays, ttl, dormant_stop_propagation=dormant_stop_propagation)
     return AutomaticRecovery(session)
@@ -45,7 +45,41 @@ class AutomaticRecovery:
 
     @property
     def enabled(self):
-        return config.AUTO_RECOVERY_ENABLED and self._session.worker.tracker_name == "edgetam"
+        return config.AUTO_RECOVERY_ENABLED
+
+    def before_observation(self, request):
+        self.accept_propagation(request)
+        manual = self._session.recovery
+        for candidate, result, failure in request.get("automatic_updates", ()):
+            if manual.owns_candidate(candidate):
+                manual.accept({**request, "recovery_candidate": candidate}, result, failure)
+
+    def after_main_observation(self, request):
+        """React to accepted main observations."""
+
+    def dormant_unit_ids(self):
+        return ()
+
+    def schedule_complete(self):
+        """Finish the current scheduling pass."""
+
+    def discard_result(self, request, *, joined=False):
+        """Release stale results owned by the recovery policy."""
+
+    def sync_manifests(self):
+        """Flush recovery policy telemetry."""
+
+    def recalibrated(self, metadata):
+        """Update the policy after B08 commits."""
+
+    def recalibration_cancelled(self):
+        """Resume the policy after B08 is cancelled."""
+
+    def consumed_error(self, uid):
+        """Record a consumed manual update failure in the policy."""
+
+    def manual_commit_accepted(self, method):
+        """Update the policy after a manual or reviewed commit."""
 
     def _phase(self, uid, phase, note):
         state = self._session.data.tracking.get(uid)
@@ -267,13 +301,7 @@ class AutomaticRecovery:
             if (valid and self.current_attempt(request, row["unit_id"]) and error is None
                     and prediction is not None and obj in request.get("automatic_applied", [])):
                 try:
-                    session.data.accept_recovery(prediction, request["frame"], request["metadata"], obj,
-                                              source=session.source.metadata(), disappearance_seconds=session.disappearance_seconds,
-                                              method="automatic")
-                    session.worker.commit_facing(request, (obj,))
-                    session.merge_tray_attempts(request)
-                    session.prediction_raw_frame = request.get("raw_frame")
-                    session._geometry_visible.update(session._visible_geometry_ids() & {obj})
+                    session.accept_recovery_commit(request, prediction, obj, method="automatic")
                     self._log(row["unit_id"], None, row["reason"], _search_diagnostics(row))
                     continue
                 except Exception as accept_error:

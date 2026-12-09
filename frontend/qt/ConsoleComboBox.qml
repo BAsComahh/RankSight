@@ -1,9 +1,9 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 
 ComboBox {
     id: control
-    readonly property Theme theme: Theme {}
     implicitHeight: 32
 
     delegate: ItemDelegate {
@@ -17,17 +17,17 @@ ComboBox {
             leftPadding: 10
             rightPadding: 10
             text: itemDel.modelData !== undefined ? String(itemDel.modelData) : ""
-            color: itemDel.highlighted ? control.theme.selection : control.theme.ink
-            font.family: control.theme.fontBody
-            font.pixelSize: control.theme.textSm
+            color: itemDel.highlighted ? Theme.selection : Theme.ink
+            font.family: Theme.fontBody
+            font.pixelSize: Theme.textSm
             font.weight: control.currentIndex === itemDel.index ? Font.DemiBold : Font.Normal
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
         background: Rectangle {
-            radius: control.theme.radiusXs
-            color: itemDel.highlighted ? control.theme.accentSoft
-                 : itemDel.hovered ? control.theme.bgHover : "transparent"
+            radius: Theme.radiusXs
+            color: itemDel.highlighted ? Theme.accentSoft
+                 : itemDel.hovered ? Theme.bgHover : "transparent"
         }
     }
 
@@ -39,7 +39,7 @@ ComboBox {
         height: 6
         antialiasing: true
         property color strokeColor: (control.pressed || control.popup.visible || control.hovered)
-                                    ? control.theme.selection : control.theme.inkSecondary
+                                    ? Theme.selection : Theme.inkSecondary
         property bool flipped: control.popup.visible
         onStrokeColorChanged: requestPaint()
         onFlippedChanged: requestPaint()
@@ -68,20 +68,20 @@ ComboBox {
         leftPadding: 10
         rightPadding: 28
         text: control.displayText
-        color: control.enabled ? control.theme.ink : control.theme.inkMuted
-        font.family: control.theme.fontBody
-        font.pixelSize: control.theme.textSm
+        color: control.enabled ? Theme.ink : Theme.inkMuted
+        font.family: Theme.fontBody
+        font.pixelSize: Theme.textSm
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
 
     background: Rectangle {
         implicitHeight: 32
-        radius: control.theme.radiusSm
-        color: control.theme.bgTrack
+        radius: Theme.radiusSm
+        color: Theme.bgTrack
         border.width: (control.activeFocus || control.popup.visible) ? 1.5 : 1
-        border.color: (control.activeFocus || control.popup.visible) ? control.theme.selection
-                    : (control.hovered ? control.theme.borderStrong : control.theme.border)
+        border.color: (control.activeFocus || control.popup.visible) ? Theme.selection
+                    : (control.hovered ? Theme.borderStrong : Theme.border)
     }
 
     popup: Popup {
@@ -99,9 +99,9 @@ ComboBox {
         }
 
         background: Rectangle {
-            radius: control.theme.radiusSm
-            color: control.theme.bgElevated
-            border.color: control.theme.borderStrong
+            radius: Theme.radiusSm
+            color: Theme.bgElevated
+            border.color: Theme.borderStrong
             border.width: 1
         }
     }

@@ -14,6 +14,7 @@ from .temporal import TrayStability, describe_mask
 
 
 MIN_QUARTER_TURN_IOU_GAIN = 0.10
+FULL_SEARCH_DISTANCE = 0.50
 
 
 def _prefers_perpendicular(mask, centroid, previous_corners, size, mapping, config, previous_iou):
@@ -46,14 +47,12 @@ def _prefers_perpendicular(mask, centroid, previous_corners, size, mapping, conf
 
 
 def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_stable=False,
-                         stability=None, source_frame=None, source_time=None, attempts=None, cancelled=None,
-                         full_search_distance=0.50):
+                         stability=None, source_frame=None, source_time=None, attempts=None):
     """Return observed proposals keyed by SAM object ID, plus per-unit errors.
 
     context has image_to_plane and sizes (object_id -> width/depth in mm).
     Missing dimensions and empty masks produce no tray; no boxes are invented.
-    In adaptive mode full_search_distance is measured in tray short sides.
-    Set it to None to always try a compatible previous pose before full search.
+    Adaptive search uses tray short sides to measure displacement.
     source_time is the observation's video time in seconds for failed-fit retries.
     """
     trays, errors = {}, {}
@@ -62,8 +61,6 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
     mapping = context["image_to_plane"]
     mapping_key = None if mapping is None else tuple(float(value) for value in np.asarray(mapping).ravel())
     for object_id, mask in zip(prediction["object_ids"], prediction["masks"]):
-        if cancelled is not None and cancelled.is_set():
-            break
         started = perf_counter()
         size = context["sizes"].get(object_id)
         if size is None or not mask.any():
@@ -116,12 +113,12 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
                     attempts[object_id] = dict(prior, observation_frame_index=source_frame, reuse_check=check,
                                                attempted=False, seconds=perf_counter() - started)
                 continue
-            if initial is not None and check is not None and full_search_distance is not None:
+            if initial is not None and check is not None:
                 centers = np.asarray([prior["fit_sample"]["centroid"], sample["centroid"]])
                 if mapping is not None:
                     centers = transform_points(centers, mapping)
                 displacement = float(np.linalg.norm(centers[1] - centers[0]) / min(size))
-                direct_full = displacement > full_search_distance
+                direct_full = displacement > FULL_SEARCH_DISTANCE
                 check.update(refit_displacement_short_sides=displacement, direct_full=direct_full)
                 if direct_full:
                     initial = None

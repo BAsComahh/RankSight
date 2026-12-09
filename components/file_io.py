@@ -1,5 +1,6 @@
 """Publish completed files and directories with bounded Windows lock retries."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -8,6 +9,17 @@ from uuid import uuid4
 
 
 WINDOWS_TRANSIENT_WINERRORS = (5, 32)
+
+
+def compact_json(value):
+    def convert(item):
+        if isinstance(item, Path):
+            return str(item)
+        if hasattr(item, "tolist"):
+            return item.tolist()
+        raise TypeError(f"Cannot store {type(item).__name__}")
+
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, default=convert)
 
 
 def retry_windows_io(action, *, delays=(0.02, 0.05, 0.1, 0.2, 0.4, 0.8)):

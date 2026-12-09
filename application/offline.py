@@ -10,7 +10,7 @@ from time import sleep
 
 import numpy as np
 
-from components.file_io import atomic_write_file
+from components.file_io import atomic_write_file, compact_json
 from components.tracking.edgetam import MEMORY_GATE_MODES, validate_memory_gate_mode
 from components.tracking.recovery import validate_overlap_limit
 
@@ -26,19 +26,18 @@ def video_identity(path):
         return {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(file, "sha256").hexdigest()}
 
 
-def _json(value):
-    def convert(item):
-        if isinstance(item, Path):
-            return str(item)
-        if isinstance(item, (np.ndarray, np.generic)):
-            return item.tolist()
-        raise TypeError(f"Cannot store {type(item).__name__}")
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, default=convert)
+def read_packed_sample(path):
+    with np.load(path, allow_pickle=False) as sample:
+        return json.loads(sample["row"].tobytes()), sample["bits"]
+
+
+def unpack_sample_masks(bits, shape):
+    return np.unpackbits(bits, count=int(np.prod(shape))).reshape(shape)
 
 
 def _publish(root, manifest):
     path = root / MANIFEST
-    atomic_write_file(path, lambda stream: stream.write(_json(manifest)), mode="w", encoding="utf-8",
+    atomic_write_file(path, lambda stream: stream.write(compact_json(manifest)), mode="w", encoding="utf-8",
                       prefix=f".{MANIFEST}.", suffix=".tmp")
 
 
@@ -95,7 +94,7 @@ def _sample(session, store, root, manifest, second, *, render_only=False):
                     "source_observation_frame_index", "source_observation_timestamp_seconds")})
     with (root / "samples" / f"{second:06d}.npz").open("xb") as stream:
         np.savez_compressed(stream, bits=np.packbits(masks),
-                            row=np.frombuffer(_json(row).encode("utf-8"), dtype=np.uint8))
+                            row=np.frombuffer(compact_json(row).encode("utf-8"), dtype=np.uint8))
     manifest["samples"].append({"second": second, "frame": frame_index})
     manifest["history_cutoff"] = store.saved_sequence
     _publish(root, manifest)
@@ -107,8 +106,10 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
         tracker="edgetam", profile=None, checkpoint_at=(), resume_checkpoint=None, tray_core_guard=None,
         static_unit_reuse=False, static_reuse_heartbeat_interval=config.STATIC_REUSE_HEARTBEAT_INTERVAL,
         static_reuse_neighbor_mode=config.STATIC_REUSE_NEIGHBOR_MODE, profile_stages=False, **options):
+    if tracker != "edgetam":
+        raise ValueError("tracker must be edgetam")
     delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl,
-                                  dormant_stop_propagation=dormant_stop_propagation, tracker=tracker)
+                                  dormant_stop_propagation=dormant_stop_propagation)
     auto_recovery_overlap = validate_overlap_limit(auto_recovery_overlap)
     from .app import MatchApplication
 
@@ -133,8 +134,6 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
     checkpointing = bool(capture_at or resume_checkpoint is not None)
     resume = None
     if checkpointing:
-        if tracker != "edgetam":
-            raise ValueError("Offline checkpoints require --tracker edgetam")
         from . import offline_checkpoint as checkpoints
 
         if resume_checkpoint is not None:
@@ -175,7 +174,7 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
                                  offline_resume_frame=None if restored is None else restored["frame"],
                                  checkpoint_models=checkpointing,
                                  registration_source_proof=source_proof,
-                                 offline_sampling=True, tracker=tracker, memory_gate_mode=memory_gate_mode,
+                                 offline_sampling=True, memory_gate_mode=memory_gate_mode,
                                  auto_recovery_overlap=auto_recovery_overlap, timing_dir=profile_dir,
                                  auto_recovery_retry_delays=delays, review_candidate_ttl=ttl,
                                  dormant_stop_propagation=dormant_stop_propagation,
@@ -220,7 +219,7 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
             recovery.checkpoint = lambda: _publish(root, manifest)
         if source_proof is not None:
             manifest["registration_source_verification"] = verification
-            print(f"Verified registration source: {_json(verification)}", flush=True)
+            print(f"Verified registration source: {compact_json(verification)}", flush=True)
         if checkpointing:
             manifest["source_grid"] = {"start_frame": start, "second_offset": origin_second}
             manifest["checkpoints"] = []
@@ -315,7 +314,7 @@ def main():
     parser.add_argument("--device", help="Torch device for the batch")
     parser.add_argument("--dormant-stop-propagation", action="store_true",
                         help="Exclude retry-exhausted units from the main EdgeTAM session until explicit recovery")
-    parser.add_argument("--tracker", choices=("edgetam", "sam3", "cutie"), default="edgetam")
+    parser.add_argument("--tracker", choices=("edgetam",), default="edgetam")
     parser.add_argument("--tracker-model", help="Optional EdgeTAM checkpoint")
     parser.add_argument("--tracker-cache", type=Path)
     parser.add_argument("--memory-gate", dest="memory_gate_mode", choices=MEMORY_GATE_MODES, default="nominal")

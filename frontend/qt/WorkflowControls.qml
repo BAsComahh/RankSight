@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -6,7 +7,6 @@ ColumnLayout {
     id: controls
     required property var uiState
     property bool replayDetailsOpen: false
-    readonly property Theme theme: Theme {}
     readonly property string kind: (flow.state && flow.state.kind) ? flow.state.kind : "live"
     readonly property var replayInfo: (flow.state && flow.state.replayInfo) ? flow.state.replayInfo : ({})
     readonly property bool offlineScrubbing: offlineSlider.scrubbing
@@ -14,37 +14,14 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 8
 
-    readonly property color modeAccent: {
-        if (kind === "replay") return theme.modeReplay
-        if (kind === "recovery") return theme.modeRecovery
-        if (kind === "recalibrate") return theme.modeRecalibrate
-        return theme.accent
-    }
-    readonly property color modeDot: {
-        if (kind === "replay") return theme.modeReplayDot
-        if (kind === "recovery") return theme.modeRecoveryDot
-        if (kind === "recalibrate") return theme.modeRecalibrateDot
-        return theme.accent
-    }
-    readonly property color modeSoft: {
-        if (kind === "replay") return theme.modeReplaySoft
-        if (kind === "recovery") return theme.modeRecoverySoft
-        if (kind === "recalibrate") return theme.modeRecalibrateSoft
-        return theme.bgSurface
-    }
-    readonly property color modeBorder: {
-        if (kind === "replay") return theme.modeReplayBorder
-        if (kind === "recovery") return theme.modeRecoveryBorder
-        if (kind === "recalibrate") return theme.modeRecalibrateBorder
-        return theme.border
-    }
+    readonly property var modeStyle: Theme.modeStyle(kind, true)
 
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: barContent.implicitHeight + 14
-        radius: controls.theme.radiusLg
-        color: controls.theme.bgSurface
-        border.color: controls.kind === "live" ? controls.theme.border : controls.modeBorder
+        radius: Theme.radiusLg
+        color: Theme.bgSurface
+        border.color: controls.kind === "live" ? Theme.border : controls.modeStyle.border
         clip: true
 
         Rectangle {
@@ -52,7 +29,7 @@ ColumnLayout {
             width: 3
             height: parent.height
             anchors.left: parent.left
-            color: controls.modeDot
+            color: controls.modeStyle.dot
         }
 
         ColumnLayout {
@@ -73,14 +50,14 @@ ColumnLayout {
                 ConsoleButton {
                     text: "Select"
                     implicitHeight: 32
-                    primary: controls.uiState.console.tool === "select"
+                    primary: ui.console.tool === "select"
                     onClicked: ui.doneTool()
                 }
 
                 Rectangle {
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 20
-                    color: controls.theme.border
+                    color: Theme.border
                 }
 
                 OverlayToggles {
@@ -94,7 +71,7 @@ ColumnLayout {
                     visible: controls.width < 920
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 20
-                    color: controls.theme.border
+                    color: Theme.border
                 }
 
                 RowLayout {
@@ -106,9 +83,9 @@ ColumnLayout {
                         implicitHeight: 32
                         variant: Boolean(flow.state && flow.state.profileOpen) ? "default" : "subtle"
                         active: Boolean(flow.state && flow.state.profileOpen)
-                        enabled: controls.uiState.console.selected
-                        tooltipText: controls.uiState.console.selected
-                                     ? ("View profile and edit rule attributes for " + controls.uiState.console.unitId)
+                        enabled: ui.console.selected
+                        tooltipText: ui.console.selected
+                                     ? ("View profile and edit rule attributes for " + ui.console.unitId)
                                      : "Select a unit on the board first"
                         onClicked: (flow.state && flow.state.profileOpen) ? flow.closeProfile() : flow.open("profile")
                     }
@@ -144,9 +121,9 @@ ColumnLayout {
                             width: 172
                             padding: 4
                             background: Rectangle {
-                                radius: controls.theme.radiusSm
-                                color: controls.theme.bgElevated
-                                border.color: controls.theme.borderStrong
+                                radius: Theme.radiusSm
+                                color: Theme.bgElevated
+                                border.color: Theme.borderStrong
                                 border.width: 1
                             }
                             delegate: MenuItem {
@@ -157,15 +134,15 @@ ColumnLayout {
                                     rightPadding: 8
                                     text: mItem.text
                                     color: mItem.enabled
-                                           ? (mItem.highlighted ? controls.theme.selection : controls.theme.ink)
-                                           : controls.theme.inkMuted
-                                    font.family: controls.theme.fontBody
-                                    font.pixelSize: controls.theme.textSm
+                                           ? (mItem.highlighted ? Theme.selection : Theme.ink)
+                                           : Theme.inkMuted
+                                    font.family: Theme.fontBody
+                                    font.pixelSize: Theme.textSm
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 background: Rectangle {
-                                    radius: controls.theme.radiusXs
-                                    color: mItem.highlighted ? controls.theme.accentSoft : "transparent"
+                                    radius: Theme.radiusXs
+                                    color: mItem.highlighted ? Theme.accentSoft : "transparent"
                                 }
                             }
                             Action {
@@ -212,9 +189,9 @@ ColumnLayout {
 
                         Text {
                             text: controls.replayInfo.stepText || "Replay"
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontDisplay
-                            font.pixelSize: controls.theme.textLg
+                            color: Theme.ink
+                            font.family: Theme.fontDisplay
+                            font.pixelSize: Theme.textLg
                             font.weight: Font.DemiBold
                         }
 
@@ -223,14 +200,14 @@ ColumnLayout {
                             implicitWidth: stepKindTxt.implicitWidth + 14
                             implicitHeight: 22
                             radius: height / 2
-                            color: controls.theme.modeReplaySoft
-                            border.color: controls.theme.modeReplayBorder
+                            color: Theme.modeReplaySoft
+                            border.color: Theme.modeReplayBorder
                             Text {
                                 id: stepKindTxt
                                 anchors.centerIn: parent
                                 text: controls.replayInfo.stepLabel || ""
-                                color: controls.theme.modeReplay
-                                font.pixelSize: controls.theme.textXs
+                                color: Theme.modeReplay
+                                font.pixelSize: Theme.textXs
                                 font.weight: Font.DemiBold
                             }
                         }
@@ -240,24 +217,24 @@ ColumnLayout {
                             implicitWidth: stepUnitRow.implicitWidth + 14
                             implicitHeight: 22
                             radius: height / 2
-                            color: controls.replayInfo.stepSide === "B" ? controls.theme.sideBSoft
-                                   : controls.replayInfo.stepSide === "A" ? controls.theme.sideASoft
-                                   : controls.theme.bgSubtle
-                            border.color: controls.theme.selection
+                            color: controls.replayInfo.stepSide === "B" ? Theme.sideBSoft
+                                   : controls.replayInfo.stepSide === "A" ? Theme.sideASoft
+                                   : Theme.bgSubtle
+                            border.color: Theme.selection
                             RowLayout {
                                 id: stepUnitRow
                                 anchors.centerIn: parent
                                 spacing: 5
                                 Rectangle {
                                     width: 7; height: 7; radius: 4
-                                    color: controls.replayInfo.stepSide === "B" ? controls.theme.sideB
-                                           : controls.replayInfo.stepSide === "A" ? controls.theme.sideA
-                                           : controls.theme.selection
+                                    color: controls.replayInfo.stepSide === "B" ? Theme.sideB
+                                           : controls.replayInfo.stepSide === "A" ? Theme.sideA
+                                           : Theme.selection
                                 }
                                 Text {
                                     text: controls.replayInfo.stepUnit || ""
-                                    color: controls.theme.ink
-                                    font.pixelSize: controls.theme.textXs
+                                    color: Theme.ink
+                                    font.pixelSize: Theme.textXs
                                     font.weight: Font.DemiBold
                                 }
                             }
@@ -269,9 +246,9 @@ ColumnLayout {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
-                            color: controls.theme.selection
-                            font.family: controls.theme.fontMono
-                            font.pixelSize: controls.theme.textSm
+                            color: Theme.selection
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.textSm
                             font.weight: Font.DemiBold
                         }
                     }
@@ -379,16 +356,16 @@ ColumnLayout {
                         visible: controls.kind === "recovery"
                         implicitWidth: recCandTxt.implicitWidth + 16
                         implicitHeight: 32
-                        radius: controls.theme.radiusSm
-                        color: controls.modeSoft
-                        border.color: controls.modeBorder
+                        radius: Theme.radiusSm
+                        color: controls.modeStyle.fill
+                        border.color: controls.modeStyle.border
                         Text {
                             id: recCandTxt
                             anchors.centerIn: parent
                             text: "Candidate · " + flow.state.candidateTime
-                            color: controls.modeAccent
-                            font.family: controls.theme.fontMono
-                            font.pixelSize: controls.theme.textXs
+                            color: controls.modeStyle.ink
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                         }
                     }
@@ -402,22 +379,21 @@ ColumnLayout {
                         Rectangle {
                             implicitWidth: calCntTxt.implicitWidth + 14
                             implicitHeight: 32
-                            radius: controls.theme.radiusSm
-                            color: controls.modeSoft
-                            border.color: controls.modeBorder
+                            radius: Theme.radiusSm
+                            color: controls.modeStyle.fill
+                            border.color: controls.modeStyle.border
                             Text {
                                 id: calCntTxt
                                 anchors.centerIn: parent
                                 text: "Corners " + flow.state.pointCount + " / 4"
-                                color: controls.modeAccent
-                                font.family: controls.theme.fontMono
-                                font.pixelSize: controls.theme.textXs
+                                color: controls.modeStyle.ink
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.textXs
                                 font.weight: Font.DemiBold
                             }
                         }
-                        Text { text: "L × W (in)"; color: controls.theme.inkSecondary; font.pixelSize: controls.theme.textSm }
+                        Text { text: "L × W (in)"; color: Theme.inkSecondary; font.pixelSize: Theme.textSm }
                         ConsoleTextField {
-                            fieldTheme: controls.theme
                             highlightOnHover: true
                             id: length
                             text: controls.uiState.boardWidth
@@ -425,9 +401,8 @@ ColumnLayout {
                             implicitHeight: 32
                             selectByMouse: true
                         }
-                        Text { text: "×"; color: controls.theme.inkMuted }
+                        Text { text: "×"; color: Theme.inkMuted }
                         ConsoleTextField {
-                            fieldTheme: controls.theme
                             highlightOnHover: true
                             id: depth
                             text: controls.uiState.boardDepth
@@ -457,34 +432,34 @@ ColumnLayout {
                     ToolTip.text: controls.replayDetailsOpen ? "Hide step timestamps and unavailable list"
                                                              : "Show step timestamps, calibration and unavailable units"
                     background: Rectangle {
-                        radius: controls.theme.radiusMd
-                        color: controls.replayDetailsOpen ? controls.theme.accentSoft
-                               : (controls.replayInfo.unavailableCount || 0) > 0 ? controls.theme.warningSoft
-                               : (detailsToggle.hovered ? controls.theme.bgElevated : controls.theme.bgSubtle)
-                        border.color: controls.replayDetailsOpen ? controls.theme.accentBorder
-                                      : (controls.replayInfo.unavailableCount || 0) > 0 ? controls.theme.warningBorder
-                                      : controls.theme.border
+                        radius: Theme.radiusMd
+                        color: controls.replayDetailsOpen ? Theme.accentSoft
+                               : (controls.replayInfo.unavailableCount || 0) > 0 ? Theme.warningSoft
+                               : (detailsToggle.hovered ? Theme.bgElevated : Theme.bgSubtle)
+                        border.color: controls.replayDetailsOpen ? Theme.accentBorder
+                                      : (controls.replayInfo.unavailableCount || 0) > 0 ? Theme.warningBorder
+                                      : Theme.border
                     }
                     contentItem: RowLayout {
                         spacing: 6
                         Rectangle {
                             visible: (controls.replayInfo.unavailableCount || 0) > 0
                             width: 7; height: 7; radius: 4
-                            color: controls.theme.warning
+                            color: Theme.warning
                         }
                         Text {
                             text: (controls.replayInfo.unavailableCount || 0) > 0
                                   ? (controls.replayInfo.unavailableCount + " unavailable")
                                   : "Details"
                             color: (controls.replayInfo.unavailableCount || 0) > 0
-                                   ? controls.theme.warning : controls.theme.inkSecondary
-                            font.pixelSize: controls.theme.textXs
+                                   ? Theme.warning : Theme.inkSecondary
+                            font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                         }
                         Text {
                             text: controls.replayDetailsOpen ? "▴" : "▾"
-                            color: controls.theme.inkMuted
-                            font.pixelSize: controls.theme.textXs
+                            color: Theme.inkMuted
+                            font.pixelSize: Theme.textXs
                         }
                     }
                 }
@@ -547,8 +522,8 @@ ColumnLayout {
                     Text {
                         id: offlineTime
                         text: offlineSlider.value.toFixed(2) + "s"
-                        color: controls.theme.ink
-                        font.family: controls.theme.fontMono
+                        color: Theme.ink
+                        font.family: Theme.fontMono
                         horizontalAlignment: Text.AlignRight
                         Layout.preferredWidth: Math.ceil(offlineTimeWidth.advanceWidth)
                         TextMetrics {
@@ -588,13 +563,13 @@ ColumnLayout {
                     }
                     Text {
                         text: (controls.uiState.offlineDuration || 0) + "s"
-                        color: controls.theme.inkSecondary
+                        color: Theme.inkSecondary
                     }
                 }
                 Text {
                     Layout.fillWidth: true
                     text: controls.uiState.offlineObservation || ""
-                    color: controls.theme.inkSecondary
+                    color: Theme.inkSecondary
                     elide: Text.ElideRight
                 }
             }
@@ -621,9 +596,9 @@ ColumnLayout {
 
                 Text {
                     text: "0 · " + (controls.replayInfo.firstTime || "0.0s")
-                    color: controls.theme.inkMuted
-                    font.family: controls.theme.fontMono
-                    font.pixelSize: controls.theme.textXs
+                    color: Theme.inkMuted
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.textXs
                 }
 
                 Item {
@@ -677,8 +652,8 @@ ColumnLayout {
                                 width: parent.width
                                 height: 6
                                 radius: 3
-                                color: controls.theme.bgTrack
-                                border.color: controls.theme.borderSoft
+                                color: Theme.bgTrack
+                                border.color: Theme.borderSoft
                             }
 
                             Rectangle {
@@ -686,7 +661,7 @@ ColumnLayout {
                                 width: replayTimelineRow.stepCount > 1 ? (replaySlider.visualPosition * parent.width) : 0
                                 height: 6
                                 radius: 3
-                                color: controls.theme.modeReplayDot
+                                color: Theme.modeReplayDot
                             }
 
                             // Discrete step markers along the track
@@ -701,10 +676,10 @@ ColumnLayout {
                                     width: modelData.index === flow.state.step ? 6 : 4
                                     height: modelData.index === flow.state.step ? 12 : 8
                                     radius: 2
-                                    color: modelData.index === 0 ? controls.theme.inkSecondary
-                                           : modelData.side === "A" ? controls.theme.sideA
-                                           : modelData.side === "B" ? controls.theme.sideB
-                                           : controls.theme.modeReplay
+                                    color: modelData.index === 0 ? Theme.inkSecondary
+                                           : modelData.side === "A" ? Theme.sideA
+                                           : modelData.side === "B" ? Theme.sideB
+                                           : Theme.modeReplay
                                     opacity: modelData.index <= flow.state.step ? 0.95 : 0.45
                                 }
                             }
@@ -717,15 +692,15 @@ ColumnLayout {
                             height: replaySlider.pressed ? 18 : 16
                             radius: width / 2
                             color: replaySlider.enabled
-                                   ? (replaySlider.pressed ? controls.theme.selection : controls.theme.modeReplay)
-                                   : controls.theme.borderStrong
+                                   ? (replaySlider.pressed ? Theme.selection : Theme.modeReplay)
+                                   : Theme.borderStrong
                             border.width: 2
-                            border.color: controls.theme.bgHeader
+                            border.color: Theme.bgHeader
 
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: 5; height: 5; radius: 2.5
-                                color: controls.theme.bgHeader
+                                color: Theme.bgHeader
                             }
                         }
 
@@ -741,9 +716,9 @@ ColumnLayout {
                     text: replayTimelineRow.stepCount > 1
                           ? (replayTimelineRow.maxStep + " · " + (controls.replayInfo.lastTime || "—"))
                           : "Initial snapshot only"
-                    color: controls.theme.inkMuted
-                    font.family: controls.theme.fontMono
-                    font.pixelSize: controls.theme.textXs
+                    color: Theme.inkMuted
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.textXs
                 }
             }
 
@@ -762,8 +737,8 @@ ColumnLayout {
                     visible: controls.kind !== "replay"
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    color: controls.theme.inkSecondary
-                    font.pixelSize: controls.theme.textXs
+                    color: Theme.inkSecondary
+                    font.pixelSize: Theme.textXs
                     text: {
                         if (controls.kind === "recalibrate") return "Click four corners directly on the continuous raw video; right click undoes. Playback continues."
                         if (controls.kind === "recovery") {
@@ -790,21 +765,21 @@ ColumnLayout {
                               + " · Rec " + (controls.replayInfo.recordedTime || "—")
                               + " · Calib " + (controls.replayInfo.calibrationVersion || "—")
                               + (controls.replayInfo.boardDimensions ? " · " + controls.replayInfo.boardDimensions : "")
-                        color: controls.theme.inkMuted
-                        font.family: controls.theme.fontMono
-                        font.pixelSize: controls.theme.textXs
+                        color: Theme.inkMuted
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.textXs
                     }
                     Text {
                         visible: controls.replayDetailsOpen && (controls.replayInfo.unavailable || "").length > 0
                         text: "No position: " + (controls.replayInfo.unavailable || "")
-                        color: controls.theme.warning
-                        font.pixelSize: controls.theme.textXs
+                        color: Theme.warning
+                        font.pixelSize: Theme.textXs
                     }
                     Text {
                         visible: (controls.replayInfo.backgroundNote || "").length > 0 || (controls.replayInfo.error || "").length > 0
                         text: (controls.replayInfo.error || controls.replayInfo.backgroundNote || "")
-                        color: (controls.replayInfo.error || "").length > 0 ? controls.theme.modeRecovery : controls.theme.warning
-                        font.pixelSize: controls.theme.textXs
+                        color: (controls.replayInfo.error || "").length > 0 ? Theme.modeRecovery : Theme.warning
+                        font.pixelSize: Theme.textXs
                     }
                 }
             }

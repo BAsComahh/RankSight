@@ -4,8 +4,9 @@ from pathlib import Path
 
 import numpy as np
 
+from components.image_io import load_image
+
 from .config import BoundaryParameters, DEFAULT_CONFIG, initial_switches
-from .io import load_image
 from .pipeline import compute_boundary
 
 
@@ -60,7 +61,7 @@ def _boundary_result(polygon, image_shape, *, estimated=False, failure_reason=No
     return result
 
 
-def detect_table(image, *, config=DEFAULT_CONFIG, diagnostics=False):
+def detect_table(image, *, config=DEFAULT_CONFIG):
     """Return final corners/edges, or a request for manual correction.
 
     ``image`` accepts a filesystem path or a uint8 NumPy image in OpenCV BGR,
@@ -89,11 +90,4 @@ def detect_table(image, *, config=DEFAULT_CONFIG, diagnostics=False):
         estimated=report["output_is_estimated"],
         failure_reason=report["final_frame"]["reason"],
     )
-    if diagnostics:
-        result["diagnostics"] = {
-            "selected_sides": {name: row["line"] if row else None for name, row in report["final_sides"].items()},
-            "reason": ("Corners are outside their expected image quadrants" if result["invalid_corners"]
-                       else report["final_frame"]["reason"]),
-            "resolved_lengths_px": report["resolved_lengths_px"],
-        }
     return result

@@ -83,7 +83,7 @@ def withhold_objects(prediction, inactive, unavailable):
         masks[withheld] = False
     published = {**prediction, "masks": masks, "inactive_ids": list(inactive), "unavailable_ids": list(unavailable)}
     if excluded:
-        for key in ("trays", "facing_results", "tray_errors", "tray_attempts", "static_reuse_trays"):
+        for key in ("trays", "tray_errors", "tray_attempts", "static_reuse_trays"):
             if key in published:
                 published[key] = {obj: row for obj, row in published[key].items() if obj not in excluded}
         if "reused_object_ids" in published:
@@ -94,7 +94,6 @@ def withhold_objects(prediction, inactive, unavailable):
 def update_tracking(records, roster, prediction, metadata, disappearance_seconds, *, resume_visible_masks=False,
                     dormant_ids=()):
     """Annotate raw results, with same-ID mask return enabled for live propagation."""
-    timeout = validate_disappearance_seconds(disappearance_seconds)
     stamp = metadata["timestamp_seconds"]
     if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not isfinite(stamp) or stamp < 0:
         raise ValueError("Tracking observations require a non-negative finite source timestamp.")
@@ -139,7 +138,7 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
             elif not usable and record.status != "failed":
                 if record.disappeared_time is None:
                     record.disappeared_time = float(stamp)
-                record.status = "failed" if stamp - record.disappeared_time >= timeout else "pending"
+                record.status = "failed" if stamp - record.disappeared_time >= disappearance_seconds else "pending"
             record.visibility = usable and record.status == "tracking"
             tray = prediction.get("trays", {}).get(object_id)
             if (object_id not in reused and record.status == "tracking" and record.visibility and tray is not None

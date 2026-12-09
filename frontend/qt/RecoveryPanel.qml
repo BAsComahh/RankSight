@@ -1,14 +1,14 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
 Rectangle {
     id: panel
-    readonly property Theme theme: Theme {}
     readonly property bool manualReady: Boolean(flow.state.hasCandidate) && !Boolean(flow.state.review)
-    radius: theme.radiusLg
-    color: theme.bgSurface
-    border.color: theme.border
+    radius: Theme.radiusLg
+    color: Theme.bgSurface
+    border.color: Theme.border
 
     ColumnLayout {
         anchors.fill: parent
@@ -20,13 +20,13 @@ Rectangle {
             spacing: 8
             Rectangle {
                 width: 8; height: 8; radius: 4
-                color: panel.theme.modeRecoveryDot
+                color: Theme.modeRecoveryDot
             }
             Text {
                 text: "Recover unit IDs"
-                color: panel.theme.ink
-                font.family: panel.theme.fontDisplay
-                font.pixelSize: panel.theme.textLg
+                color: Theme.ink
+                font.family: Theme.fontDisplay
+                font.pixelSize: Theme.textLg
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
             }
@@ -36,8 +36,8 @@ Rectangle {
             text: panel.manualReady
                   ? "Candidate ready · click a unit ID or drag it onto the yellow mask to confirm."
                   : "Draw a candidate with Points, Rectangle, or Four corners, or click a Review unit."
-            color: panel.manualReady ? panel.theme.selection : panel.theme.inkMuted
-            font.pixelSize: panel.theme.textXs
+            color: panel.manualReady ? Theme.selection : Theme.inkMuted
+            font.pixelSize: Theme.textXs
             font.weight: panel.manualReady ? Font.DemiBold : Font.Normal
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
@@ -62,15 +62,15 @@ Rectangle {
                         readonly property bool isA: modelData.side === "A"
                         readonly property bool isReviewing: flow.state.reviewUnitId === modelData.id
                         readonly property bool isTarget: flow.state.targetUnitId === modelData.id
-                        readonly property color sideColor: isA ? panel.theme.sideA : panel.theme.sideB
-                        readonly property color sideSoft: isA ? panel.theme.sideASoft : panel.theme.sideBSoft
+                        readonly property color sideColor: isA ? Theme.sideA : Theme.sideB
+                        readonly property color sideSoft: isA ? Theme.sideASoft : Theme.sideBSoft
                         width: parent.width
                         height: Math.max(54, textCol.implicitHeight + 16)
-                        radius: panel.theme.radiusMd
-                        color: (pointer.containsMouse || isReviewing || isTarget) ? sideSoft : panel.theme.bgSubtle
+                        radius: Theme.radiusMd
+                        color: (pointer.containsMouse || isReviewing || isTarget) ? sideSoft : Theme.bgSubtle
                         border.width: (isReviewing || isTarget) ? 1.5 : 1
-                        border.color: isReviewing ? panel.theme.warning
-                                    : (pointer.containsMouse || isTarget) ? sideColor : panel.theme.border
+                        border.color: isReviewing ? Theme.warning
+                                    : (pointer.containsMouse || isTarget) ? sideColor : Theme.border
                         opacity: flow.state.busy ? 0.55 : 1.0
                         clip: true
 
@@ -88,13 +88,13 @@ Rectangle {
                             spacing: 8
 
                             Rectangle {
-                                width: 22; height: 22; radius: panel.theme.radiusSm
+                                width: 22; height: 22; radius: Theme.radiusSm
                                 color: row.sideColor
                                 Text {
                                     anchors.centerIn: parent
                                     text: row.modelData.side
                                     color: "#ffffff"
-                                    font.pixelSize: panel.theme.textXs
+                                    font.pixelSize: Theme.textXs
                                     font.weight: Font.DemiBold
                                 }
                             }
@@ -105,21 +105,21 @@ Rectangle {
                                 spacing: 2
                                 Text {
                                     text: row.modelData.id
-                                    color: panel.theme.ink
-                                    font.pixelSize: panel.theme.textMd
+                                    color: Theme.ink
+                                    font.pixelSize: Theme.textMd
                                     font.weight: Font.DemiBold
                                 }
                                 Text {
                                     text: row.modelData.name || ""
-                                    color: panel.theme.inkSecondary
-                                    font.pixelSize: panel.theme.textXs
+                                    color: Theme.inkSecondary
+                                    font.pixelSize: Theme.textXs
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
                                 Text {
                                     visible: (row.modelData.subtitle || "").length > 0 && row.modelData.subtitle !== row.modelData.name
                                     text: row.modelData.subtitle || ""
-                                    color: panel.theme.inkMuted
+                                    color: Theme.inkMuted
                                     font.pixelSize: 10
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
@@ -131,22 +131,22 @@ Rectangle {
                                 implicitWidth: badgeTxt.implicitWidth + 12
                                 implicitHeight: 20
                                 radius: height / 2
-                                color: row.modelData.status === "review" ? panel.theme.warningSoft
-                                     : row.isTarget ? panel.theme.accentSoft
-                                     : panel.theme.dangerSoft
-                                border.color: row.modelData.status === "review" ? panel.theme.warningBorder
-                                            : row.isTarget ? panel.theme.accentBorder
-                                            : panel.theme.dangerBorder
+                                color: row.modelData.status === "review" ? Theme.warningSoft
+                                     : row.isTarget ? Theme.accentSoft
+                                     : Theme.dangerSoft
+                                border.color: row.modelData.status === "review" ? Theme.warningBorder
+                                            : row.isTarget ? Theme.accentBorder
+                                            : Theme.dangerBorder
                                 Text {
                                     id: badgeTxt
                                     anchors.centerIn: parent
                                     text: row.modelData.status === "review" ? "Review"
                                         : row.isTarget ? (panel.manualReady ? "Confirm" : "Target")
                                         : "Missing"
-                                    color: row.modelData.status === "review" ? panel.theme.warning
-                                         : row.isTarget ? panel.theme.selection
-                                         : panel.theme.modeRecovery
-                                    font.pixelSize: panel.theme.textXs
+                                    color: row.modelData.status === "review" ? Theme.warning
+                                         : row.isTarget ? Theme.selection
+                                         : Theme.modeRecovery
+                                    font.pixelSize: Theme.textXs
                                     font.weight: Font.DemiBold
                                 }
                             }
@@ -185,7 +185,7 @@ Rectangle {
                             width: 156
                             height: 38
                             z: 100
-                            radius: panel.theme.radiusMd
+                            radius: Theme.radiusMd
                             color: row.sideColor
                             opacity: 0.88
                             border.color: "#ffffff"
@@ -202,7 +202,7 @@ Rectangle {
                                 anchors.centerIn: parent
                                 text: "Confirm " + ghost.unitId
                                 color: "#ffffff"
-                                font.pixelSize: panel.theme.textSm
+                                font.pixelSize: Theme.textSm
                                 font.weight: Font.DemiBold
                             }
                         }
@@ -213,8 +213,8 @@ Rectangle {
                     width: parent.width
                     visible: flow.recoveryRows.length === 0
                     text: "No failed units listed. Select a unit on the board and use Correct to report a tracking error."
-                    color: panel.theme.inkMuted
-                    font.pixelSize: panel.theme.textXs
+                    color: Theme.inkMuted
+                    font.pixelSize: Theme.textXs
                     wrapMode: Text.WordWrap
                 }
             }

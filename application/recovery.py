@@ -55,7 +55,7 @@ class Recovery:
     @command
     def open(self, unit_id=None, *, manual=False):
         if (self._session.closed or not self._session.registration_locked or not self._session.worker.tracker_initialized
-                or self._session.worker.tracker_name != "edgetam" or self._session.model_failed):
+                or self._session.model_failed):
             raise ValueError("Manual recovery requires a registered, running EdgeTAM session.")
         if self.committing:
             raise ValueError("Wait for the confirmed recovery to finish.")
@@ -165,15 +165,6 @@ class Recovery:
         self.note = f"Draft correction for {unit_id}. Original tracking continues until confirmation."
         self._session.mark_changed()
         return CommandReceipt("accepted")
-
-    @command
-    def report_error(self, unit_id):
-        if self.committing:
-            return CommandReceipt("rejected", self.note)
-        self._take_over_manually(unit_id)
-        if self.review_unit_id is not None or self.manual_target not in (None, unit_id):
-            self.clear_candidate()
-        return self._report_manual_target(unit_id)
 
     @command
     def point(self, source_point, positive, reference):
@@ -360,25 +351,17 @@ class Recovery:
             method = (request.get("prompt") or {}).get("method", "manual")
             if error is None:
                 try:
-                    session.data.accept_recovery(prediction, request["frame"], request["metadata"], object_id,
-                                              source=session.source.metadata(), disappearance_seconds=session.disappearance_seconds, method=method)
-                    session.worker.commit_facing(request, (object_id,))
-                    session.merge_tray_attempts(request)
-                    session.prediction_raw_frame = request.get("raw_frame")
-                    session._geometry_visible.update(session._visible_geometry_ids() & {object_id})
+                    session.accept_recovery_commit(request, prediction, object_id, method=method)
                 except Exception as failure:
                     error = failure
             if error is not None:
                 session.data.fail_recovery(object_id, session.source.metadata(), method=method, error=error)
-                if (session.experimental_recovery and
-                        not session.data.tracking[session.data.units.bindings[object_id]].manual_recovery_required):
-                    session.automatic_recovery.consumed_error(session.data.units.bindings[object_id])
-            elif session.experimental_recovery:
-                session.automatic_recovery.observe(f"{method}_commit")
-            consumed_frame = session.worker.tracker.source_frame
-            if consumed_frame is None:
-                consumed_frame = request["metadata"]["frame_index"]
-            session.last_submitted_frame = max(session.last_submitted_frame, consumed_frame)
+                uid = session.data.units.bindings[object_id]
+                if not session.data.tracking[uid].manual_recovery_required:
+                    session.automatic_recovery.consumed_error(uid)
+            else:
+                session.automatic_recovery.manual_commit_accepted(method)
+            session.last_submitted_frame = max(session.last_submitted_frame, session.worker.tracker.source_frame)
             session.next_inference_time = perf_counter() + session.inference_interval
         self.accept(request, prediction, error)
         session.mark_changed()

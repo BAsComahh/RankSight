@@ -14,12 +14,12 @@ A desktop prototype for augmenting tabletop wargame match videos. Built around a
 
 1. **Table Calibration & Rectification** — Automatic LSD corner detection (with manual 4-point correction), physical table size confirmation (prefilled with `72 × 48 in` test defaults), and perspective rectification.
 2. **First-Frame Registration & Army Lists** — SAM3 point prompting plus manual rectangle / 4-corner polygon masks; `Import list A` / `Import list B` loads Mantic Companion PDFs or single-army JSON catalogs (defaulting List A to [units.video_estimate.json](inputs/units.video_estimate.json)), infers standard base dimensions, allocates per-type IDs (`A1.1`, `B1.1`), optionally marks initial fronts (`F`), commits references once (`S` or `Start video`), and supports reloading completed archives via `Load registration` or `--registration`.
-3. **Tracking & Adaptive Tray Fitting** — Registers with **SAM3** and propagates masks with **EdgeTAM** by default (`--tracker sam3` or `--tracker cutie` available for comparison). Tray fitting runs asynchronously on a dedicated CPU worker in `adaptive` mode (reusing stable geometry, falling back from local to full directional Chamfer Beam search with >80% mask fill and ≥0.50 mask–tray IoU, and showing dashed last-accepted trays with their instance IDs while a tracked unit temporarily fails fitting). `Masks` and `Trays` toggles control display only.
+3. **Tracking & Adaptive Tray Fitting** — Registers with **SAM3** and propagates masks with **EdgeTAM**. Tray fitting runs asynchronously on a dedicated CPU worker in `adaptive` mode (reusing stable geometry, falling back from local to full directional Chamfer Beam search with >80% mask fill and ≥0.50 mask–tray IoU, and showing dashed last-accepted trays with their instance IDs while a tracked unit temporarily fails fitting). `Masks` and `Trays` toggles control display only.
    - Live EdgeTAM enables the fixed tray-core guard by default. It uses accepted tray geometry and the current image to resolve disputed pixels inside an established base. [Tracking settings](components/tracking/README.md)
 4. **Tracking Failure & Recovery (EdgeTAM)** — After continuous mask loss (default 10 s in [application/config.py](application/config.py)), EdgeTAM runs one automatic search per newly failed unit (SAM3 text detection + DINOv2-small retrieval; trial gates: cosine ≥ 0.70, margin ≥ 0.10, no occupancy/competition conflicts). Raw CLS takes priority. Weak similarity or margin can trigger a 2D-aligned comparison with the same eligible pool and gates. Unresolved units appear in the A/B review list for `Correct`, `No` (one retry), or isolated manual recovery via the unit menu's red `Correct` action retaining the original ID.
 5. **Live Geometry Tools & Auxiliary Flows** — Unit radial menu for `Distance` (in-canvas measurement label), `LOS`, `Move` (sampled Advance / At the Double / Back / Sidestep / Change facing / Halt poses; Charge deferred), and `Info` profile view/editing; non-blocking `Recalibrate` (fixed-camera assumption), terrain annotation, and `Debug` snapshot capture.
 6. **History & Board Replay** — Continuous SQLite logging (`history.sqlite3`) anchored in original video pixels with metric rule calculations. Same-ID motion is confirmed between settled poses, including across occlusion and recovery. Settling requires at least three samples over five source seconds within 4 mm / 4°, with gaps of at most three seconds. Move (>30 mm) includes the estimated tray-axis turn. A turn over 30° becomes Rotate when translation stays within tolerance. Read-only `Replay` orders steps by settling onset and reports the actual displayed frame time while live playback, tracking, and recording continue.
-7. **Disabled by Default / Pending** — Live DVMNet facing tracking is disabled (`FACING_TRACKING_ENABLED = False`; initial `F` registration data is retained). Audience window, What-if simulation, and moving Terrain into Registration are tracked in [TODO.md](TODO.md).
+7. **Initial Fronts & Planned Workflows** — Registration saves manual front marks (F). The 2026-12-09 cleanup retired the experimental live DVMNet estimator, legacy motion reconstruction, and standalone image and boundary tools. Audience view and What-if remain in [TODO.md](TODO.md).
 
 ### Setup & Cross-Machine Portability
 
@@ -52,7 +52,6 @@ All model loaders default to `local_files_only=True` and do not auto-download du
 
 ```powershell
 # 1) EdgeTAM checkpoint (outputs/model_cache) and timm==1.0.30 (outputs/tracking_dependencies)
-#    Use --backend all if you also want Cutie
 python -m tools.setup_tracking --backend edgetam
 
 # 2) SAM3 weights (required, gated repo):
@@ -66,7 +65,6 @@ hf download facebook/dinov2-small
 
 - **Custom/offline SAM3 path**: By default `hf download` caches to `%USERPROFILE%\.cache\huggingface\hub` (or `$HF_HOME\hub`). If you copied a local snapshot folder from another machine instead, pass `--segmentor <local_dir>` at launch.
 - **`facebook/dinov2-small`**: Public model for automatic recovery; if absent, the app still starts and falls back to manual recovery only.
-- **Not suggested - Optional assets**: Real-ESRGAN ([setup](components/real_esrgan/README.md)) and DVMNet facing (`python -m tools.setup_facing`) are not needed for the default workflow.
 
 ### Quick Start
 
@@ -113,7 +111,7 @@ The batch saves the registration seed and up to 300 later observations. Copy the
    - 自动按 FAQ 标准底座表与备注推导托盘尺寸，按双方独立生成实例编号（如 `A1.1`、`B1.1`），支持 `F` 标记初始正面。
    - 草稿保存在内存中，`S` 或首次 `Start video` 仅提交一次最终 reference 并锁定注册；支持通过 `Load registration` 或 `--registration` 复用已完成注册存档。
 3. **视频追踪与自适应托盘拟合**
-   - 默认由 **SAM3** 完成首帧注册，再将已注册 mask 交给 **EdgeTAM** 持续传播（可通过 `--tracker sam3` / `--tracker cutie` 对照，详见 [追踪说明](components/tracking/README.md)）。
+   - **SAM3** 完成首帧注册，再将已注册 mask 交给 **EdgeTAM** 持续传播。详见 [追踪说明](components/tracking/README.md)。
    - Live EdgeTAM 默认启用固定底座防串占，根据稳定托盘和当前画面判断底座内部的争议像素。 [追踪配置](application/config.py)
    - 托盘拟合固定为 `adaptive` 模式并由独立 CPU 线程异步运行：稳定 mask 复用几何，变化时优先局部拟合、大位移或失败后回退至完整[方向 Chamfer Beam 搜索](components/boundary_detection/tray/README.md#逐级回退)（要求矩形填充率 > 80%、mask–托盘 IoU ≥ 0.50）。Live 中仍有 mask 但暂时拟合失败的单位以虚线保留上次接纳框，并在框旁标出实例 ID。`Masks` / `Trays` 开关仅控制叠加显示。
 4. **追踪失败与身份恢复（EdgeTAM）**
@@ -126,7 +124,7 @@ The batch saves the registration seed and up to 300 later observations. Copy the
    - 本局数据由 [GameData](components/game_data.py) 与无窗口核心 [MatchApplication](application/README.md) 管理，以原视频像素为基准持续写入 `history.sqlite3`（规则运算仍使用毫米）。
    - 按同一实例的起终点停稳确认动作。遮挡、几何缺失、失败或同 ID 恢复保留锚点，重新收集停稳证据。窗口至少 3 个样本、5 源秒，相邻间隔至多 3 秒，位置／无向轴角跨度至多 4 mm／4°。净位移超过 30 mm 的 Move 同时记录估计转角，否则净转角超过 30° 才记 Rotate。`Replay` 按停稳起点排序，显示所选截图的真实观测时间，后台追踪与记录照常推进。
 7. **默认关闭与待开发项**
-   - 实时正面追踪（DVMNet，`FACING_TRACKING_ENABLED = False`）默认停用，仅保留注册初始 `F` 资料与实验代码，详见 [正面说明](frontend/README.md#dvmnet-辅助正面)。
+   - 注册保留手动初始 F 及归档标记。2026-12-09 退役实时 DVMNet 实验、旧运动重建器及独立图像／边界工具。
    - 独立观众窗口、What-if 推演及 Terrain 迁入注册页见 [TODO.md](TODO.md)。
 
 ### 环境配置与跨机迁移
@@ -167,7 +165,6 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 
 ```powershell
 # 1) 准备 EdgeTAM 权重（outputs/model_cache）与 timm==1.0.30（outputs/tracking_dependencies）
-#    如需同时准备 Cutie 对照后端，可将 edgetam 改为 all
 python -m tools.setup_tracking --backend edgetam
 
 # 2) 下载 SAM3 权重（必需，Hugging Face 受限模型 gated repo）
@@ -181,7 +178,6 @@ hf download facebook/dinov2-small
 
 - **离线／自定义 SAM3 路径**：`hf download` 默认缓存到 `%USERPROFILE%\.cache\huggingface\hub`（或 `$HF_HOME\hub`）。若直接从其他机器复制模型快照目录（含 `config.json`、`preprocessor_config.json` 等），可在启动时传入 `--segmentor <本地目录>`。仅执行 `hf auth login` 而未执行 `hf download` 不会下载权重，启动时会报 `OSError: Can't load image processor for 'facebook/sam3'`。
 - **DINOv2 权重（`facebook/dinov2-small`）**：公开模型，用于自动恢复；若未下载，程序仍可正常启动，自动恢复会降级为仅手动恢复。
-- **不建议(未实装)可选资产**：Real-ESRGAN 超分（独立 Vulkan 工具，见 [real_esrgan](components/real_esrgan/README.md)）与 DVMNet 正面实验（`python -m tools.setup_facing`）在默认流程中不需要。
 
 ### 快速启动
 
@@ -210,7 +206,7 @@ python -m frontend.qt inputs/Ja5-2RIOBXU_full.mp4 --registration outputs/sam3_re
 | `--registration <dir\|prompts.json>` | 载入已完成注册存档并定位到存档帧 |
 | `--device <cuda:0\|cpu>` | 指定 PyTorch 推理设备（默认自动选择显存最大的 GPU） |
 | `--segmentor <id\|path>` | 首帧注册用 SAM3 模型 ID 或本地权重目录（默认 `facebook/sam3`） |
-| `--tracker <edgetam\|sam3\|cutie>` | 传播后端（默认 `edgetam`） |
+| `--tracker edgetam` | EdgeTAM 传播兼容参数，可省略 |
 | `--inference-fps <hz>` | 追踪推理频率上限 |
 | `--profile` | 导出同步计时与运行配置日志到 `outputs/tracking_comparison/` |
 
@@ -222,7 +218,6 @@ frontend/
   qt/                       Qt Quick 桌面客户端（注册、Live 控制台、恢复、重标定、地形、Replay、Debug）
   arguments.py              视频命令行参数定义
   shared/layers.py          规则几何查询叠加层
-  image/                    独立单图分割与注册查看器
 components/
   game_data.py              本局共享状态与观测快照
   history.py                后台 SQLite 历史写盘与索引查询
@@ -230,16 +225,14 @@ components/
   replay.py                 历史索引与步进场景重建
   recalibration.py          桌角、mask 与标注跨标定坐标迁移
   registration/             军表 PDF 解析、单位目录、绑定与 reference 导出
-  boundary_detection/       LSD 桌角检测、托盘拟合（tray/）与 Canny 诊断
+  boundary_detection/       LSD 桌角检测与托盘拟合（tray/）
   homography/               俯视拉正与坐标变换
-  sam3/                     SAM3 图像／点提示／视频模型接口
-  tracking/                 EdgeTAM / Cutie 视频传播与自动／手动恢复
+  sam3/                     SAM3 自动恢复分割与初始注册／地形点选视频接口
+  tracking/                 EdgeTAM 视频传播与自动／手动恢复
   dinov2/                   冻结 DINOv2 特征提取与候选匹配
-  facing/                   实验性 DVMNet 正面选边（默认停用）
   game_rules/               独立 KoW4 mini 距离、LOS 与采样移动规则计算
   image_io/                 支持 Unicode 路径的图像读写
   video_io/                 本地视频解码与时间戳读取
-  real_esrgan/              可选 Vulkan 4× 超分工具
 tools/                      独立命令行入口（见下表）
 docs/ui-archive/            Qt UI 交互原型与参考截图
 inputs/                     示例视频片段、测试图片与军表示例（大视频已忽略）
@@ -254,33 +247,20 @@ outputs/                    运行输出、模型缓存与隔离依赖（已忽�
 
 | 工具 | 用途 |
 | --- | --- |
-| `setup_tracking` | 准备 EdgeTAM / Cutie 固定版本源码、权重及隔离依赖 |
-| `setup_facing` | 准备实验性 DVMNet 源码、权重及依赖 |
+| `setup_tracking` | 准备 EdgeTAM 固定版本权重及隔离依赖 |
+| `sam3_registration` | Qt 桌面视频客户端启动别名（等同 `python -m frontend`） |
 | `read_unit_list` | Mantic Companion PDF 军表转注册类型 JSON |
-| `table_detector` | 单图桌角与四边自动检测 |
-| `pick_table_corners` | 单图手动选取桌角坐标 |
-| `boundary_detection` | LSD 原始结果、逐步交互诊断与导出 |
-| `canny` | 轮廓及可选 Hough 对照实验 |
-| `homography` | 图像与四角到俯视拉正图及坐标变换矩阵 |
-| `sam3_segmenter` | 单图文本提示（默认 `miniature`）实例分割 |
-| `sam3_click_segmenter` | 单图多目标点击分割与透明切图 |
-| `sam3_image_registration` | 单图自动检测、人工增删与多边形注册 |
-| `tray_detector` | 从 mask 与物理尺寸拟合托盘矩形候选 |
-| `project_units` | 俯视战场托盘、mask 投影与图层导出 |
-| `update_type_features` | 从已完成注册生成／更新 DINOv2 参考特征库（NPZ） |
-| `evaluate_recovery` | 离线评估 SAM 候选与缺失单位的 DINOv2 检索表现 |
 | `query_rules` | 对导出的 `scene.json` 执行距离、LOS 或移动查询 |
-| `super_resolution` | Real-ESRGAN Vulkan 备用 4× 图像增强 |
-| `image_io` | 支持 Unicode 路径与通道保留的图像读写转换 |
+| `short_sample` | Windows 本地短窗重设对照实验与门控指标检验（详见 [docs/short-sample.md](docs/short-sample.md)） |
 
 ### 延伸文档
 
 | 文档 | 内容 |
 | --- | --- |
 | [Qt 客户端操作说明](frontend/qt/README.md) | 注册、Live 控制台、恢复、重标定、地形、Debug 与 Replay 交互细节 |
-| [前端架构与参数说明](frontend/README.md) | 命令行默认值、工作流边界、DVMNet 实验记录与共享数据结构 |
+| [前端架构与参数说明](frontend/README.md) | 命令行默认值、工作流边界与共享数据结构 |
 | [无窗口应用核心](application/README.md) | `MatchApplication` 命令接口、快照契约与异步调度 |
-| [视频追踪与恢复](components/tracking/README.md) | EdgeTAM / Cutie 接口、裁剪策略与自动／手动恢复边界 |
+| [视频追踪与恢复](components/tracking/README.md) | EdgeTAM 接口、裁剪策略与自动／手动恢复边界 |
 | [军表与注册数据](components/registration/README.md) | 双军表编号规则、PDF reader 与 reference 导出格式 |
 | [边界与托盘检测](components/boundary_detection/README.md) | LSD 桌角流程与[托盘拟合回退策略](components/boundary_detection/tray/README.md) |
 | [规则原型](components/game_rules/README.md) | 距离、LOS、采样移动定义与[示例场景](inputs/rules.example.json) |

@@ -17,7 +17,6 @@ from components.registration.rule_state import RuleState
 from components.boundary_detection.tray.temporal import describe_mask
 from components.video_io import VideoSource
 from components.game_rules.scene import OBSTACLE_HEIGHT, validate_scene
-from . import config
 
 
 def _json(path):
@@ -160,7 +159,6 @@ def read_archive(path, video, *, source_proof=None):
         for terrain in rules.terrain:
             if terrain.get("kind") == "obstacle":
                 terrain["height"] = OBSTACLE_HEIGHT
-        rules.track_facing = config.FACING_TRACKING_ENABLED
         trays = {}
         for unit in metadata.get("rule_scene", {}).get("units", []):
             obj, uid = unit["object_id"], unit["unit_id"]

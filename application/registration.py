@@ -27,7 +27,7 @@ class Registration:
         def geometry_keys(value):
             return {obj: (uid, value.units[uid]["type_id"],
                           value.types[value.units[uid]["type_id"]].get("dimension"))
-                    for obj, uid in value.bindings.items()} if value is not None else {}
+                    for obj, uid in value.bindings.items()}
         old, new = geometry_keys(self._data.units), geometry_keys(roster)
         affected = {obj for obj in old.keys() | new.keys() if old.get(obj) != new.get(obj)}
         self._data.units = roster
@@ -63,7 +63,7 @@ class Registration:
                 raise ValueError("Choose an output directory outside the source registration archive")
             metadata = draft["metadata"]
             metadata.update(tracking_backend=session.worker.tracker_name,
-                tracker_model=session.worker.tracker.model_id if session.worker.tracker is not None else session.worker.predictor.model_id,
+                tracker_model=session.worker.tracker.model_id,
                 inference_fps_limit=session.inference_fps, rule_inputs=draft["rules"].snapshot())
             references = extract_references(draft["frame"], draft["prediction"], source=metadata, roster=draft["roster"])
             for ref in references:
@@ -104,18 +104,6 @@ class Registration:
             return False
         return True
 
-    @command
-    def load_units(self, path):
-        if not self.can_edit_points():
-            return CommandReceipt("rejected", self._session.note)
-        roster = UnitRoster.load(path)
-        if self._data.units is not None:
-            roster.retain_bindings(self._data.units)
-        self._replace_roster(roster)
-        self._session.mark_changed()
-        self._session.note = f"Loaded {len(roster.types)} types. Select a mask and click a type, or drag a type onto a mask."
-        return CommandReceipt("accepted")
-
     def can_import_list(self):
         self._session.require_registration_idle()
         if self._session.closed or self._data.board.homography is None or self.registration_locked:
@@ -154,28 +142,6 @@ class Registration:
         return CommandReceipt("accepted", value=True)
 
     @command
-    def update_dimensions(self, dimensions):
-        if not self.can_import_list():
-            return CommandReceipt("rejected", self._session.note)
-        roster = self._data.units.with_dimensions(dimensions)
-        changed = {key for key in roster.types
-                   if roster.types[key].get("dimension") != self._data.units.types[key].get("dimension")}
-        if not changed:
-            self._session.note = "Tray dimensions unchanged."
-            return CommandReceipt("rejected", self._session.note)
-        affected = [object_id for object_id, unit_id in roster.bindings.items()
-                    if roster.units[unit_id]["type_id"] in changed]
-        for object_id in affected:
-            self._data.rules.fronts.pop(object_id, None)
-        self._data.units = roster
-        self._session.configure_trays(affected)
-        self._session.mark_changed()
-        self._session.note = f"Updated tray dimensions for {len(changed)} types."
-        if affected:
-            self._session.note += " Refitting trays; set their front edges again with F."
-        return CommandReceipt("accepted", value=True)
-
-    @command
     def bind(self, object_id, type_id, *, source_entry_id=None):
         if not self.can_edit_points():
             return CommandReceipt("rejected", self._session.note)
@@ -184,7 +150,7 @@ class Registration:
                 or request is not None and request["kind"] == "click" and request["prompt"]["object_id"] == object_id):
             raise ValueError("Wait for this mask update before confirming its type")
         self._session.pause_source()
-        if self._data.units is None or type_id is None:
+        if type_id is None:
             raise ValueError("Load a type catalog and select a type first")
         if object_id not in self.known_ids():
             raise ValueError("Click a target before binding its unit")
@@ -204,11 +170,10 @@ class Registration:
         if not self.can_edit_points():
             return CommandReceipt("rejected", self._session.note)
         self._session.pause_source()
-        if self._data.units is not None:
-            self._data.units.unbind(object_id)
-            self._data.rules.fronts.pop(object_id, None)
-            self._session.configure_trays((object_id,), refit=False)
-            self._session.mark_changed()
+        self._data.units.unbind(object_id)
+        self._data.rules.fronts.pop(object_id, None)
+        self._session.configure_trays((object_id,), refit=False)
+        self._session.mark_changed()
         self._session.note = f"Mask {object_id} is unlabelled. Click a type to bind it."
         return CommandReceipt("accepted")
 
@@ -355,8 +320,7 @@ class Registration:
         if not any(click["object_id"] == object_id for click in self.clicks):
             self._sam_masks.pop(object_id, None)
             self.unconfirmed.discard(object_id)
-            if self._data.units is not None:
-                self._data.units.unbind(object_id)
+            self._data.units.unbind(object_id)
             self._session.configure_trays((object_id,), refit=False)
             current = self._data.current.prediction
             if current is not None:
@@ -441,10 +405,10 @@ class Registration:
                                      for draft in self._manual_masks.values()],
                     "display_video_frame": self._session.source.frame_index, "model": self._session.worker.predictor.model_id,
                     "tracking_backend": self._session.worker.tracker_name,
-                    "tracker_model": self._session.worker.tracker.model_id if self._session.worker.tracker is not None else self._session.worker.predictor.model_id,
+                    "tracker_model": self._session.worker.tracker.model_id,
                     "session_frame": self._data.current.prediction["frame_idx"], "registration_complete": True,
                     "table_boundary": self._data.board.table_boundary, "rule_inputs": self._data.rules.snapshot()}
-        if self._data.board.image_to_plane is not None and self._data.units is not None:
+        if self._data.board.image_to_plane is not None:
             metadata["rule_scene"] = self._data.rules.scene(self._data.units, self._data.current.prediction, self._data.board.image_to_plane,
                                                           self._data.board.board_size_mm, self._data.current.prediction_metadata,
                                                           source_to_plane=self._data.board.source_to_plane)
@@ -457,9 +421,6 @@ class Registration:
                                    self._session.output_dir, roster=self._data.units)
         self._data.reference_folder = folder
         self._session.terrain_prompt.clear()
-        if self._manual_masks:
-            self._session.worker.tracker_initialized = False
-        self._session.capture_facing_references()
         self._data.start_history(folder, metadata)
         self._data.accept_observation(self._data.current.prediction, self._data.current.prediction_frame,
                                      self._data.current.prediction_metadata, disappearance_seconds=self._session.disappearance_seconds)
@@ -482,8 +443,7 @@ class Registration:
         self._sam_masks.clear()
         self._manual_masks.clear()
         self._manual_edits.clear()
-        if self._data.units:
-            self._data.units.reset_bindings()
+        self._data.units.reset_bindings()
         self.clicks.clear()
 
     def take_pending_request(self):
@@ -532,7 +492,7 @@ class Registration:
         else:
             valid = set()
         merged = {**prediction, "geometry_pending": False}
-        for key in ("trays", "tray_errors", "facing_results"):
+        for key in ("trays", "tray_errors"):
             merged[key] = {**{obj: row for obj, row in current.get(key, {}).items() if obj in ids and obj not in valid},
                            **{obj: row for obj, row in prediction.get(key, {}).items() if obj in valid}}
         return merged

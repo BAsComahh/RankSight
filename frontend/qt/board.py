@@ -73,7 +73,29 @@ TERRAIN_KIND_BGR = {
 # Unified high-contrast selection highlight (Amber #ffc94d in BGR), distinct from side A blue / side B red
 SELECTION_BGR = (77, 201, 255)
 _TARGET_BGR = (153, 211, 54)
-_RECOVERY_BGR = (64, 208, 250)
+
+
+def draw_numbered_vertices(rgba, points, scale, *, fill, outline):
+    height, width = rgba.shape[:2]
+    node_r = max(10, round(11.0 * scale))
+    font = ui_font(max(13, round(14 * scale)), bold=True)
+    for idx, (px, py) in enumerate(points, start=1):
+        cv2.circle(rgba, (int(px), int(py)), node_r + 2, outline, -1, cv2.LINE_AA)
+        cv2.circle(rgba, (int(px), int(py)), node_r, fill, -1, cv2.LINE_AA)
+        label = str(idx)
+        bbox = font.getbbox(label)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        x0 = max(0, int(px - node_r))
+        y0 = max(0, int(py - node_r))
+        x1 = min(width, x0 + node_r * 2)
+        y1 = min(height, y0 + node_r * 2)
+        if x1 > x0 and y1 > y0:
+            pil_roi = Image.fromarray(rgba[y0:y1, x0:x1], "RGBA")
+            ImageDraw.Draw(pil_roi).text(
+                ((x1 - x0 - tw) // 2 - bbox[0], (y1 - y0 - th) // 2 - bbox[1]),
+                label, font=font, fill=(28, 22, 14, 255),
+            )
+            rgba[y0:y1, x0:x1] = np.asarray(pil_roi)
 
 
 @lru_cache(maxsize=16)
@@ -100,10 +122,10 @@ def _empty_argb():
     return img
 
 
-def unit_list_side(state, unit_id, *, default="A"):
+def unit_list_side(state, unit_id, *, default="A", missing=""):
     unit = state.units.units.get(unit_id)
     if unit is None:
-        return ""
+        return missing
     return state.units.types.get(unit["type_id"], {}).get("list_id", default)
 
 
@@ -199,6 +221,30 @@ def nearest_rect_points(box, target):
     px = min(max(bx, box[0]), box[2])
     py = min(max(by, box[1]), box[3])
     return (int(round(px)), int(round(py))), (int(round(bx)), int(round(by)))
+
+
+def draw_badge_leader(canvas, box, target, distance, border_bgr, scale, *, replay=False):
+    if distance <= round(9 * scale):
+        return
+    start, end = nearest_rect_points(box, target)
+    if replay:
+        halo, stroke, tip = (26, 20, 12), border_bgr, (247, 243, 237)
+        halo_width, stroke_width, tip_size = 3.0, 1.5, 3.2
+    else:
+        halo, stroke, tip = (12, 20, 26, 220), (*border_bgr, 245), (237, 243, 247, 255)
+        halo_width, stroke_width, tip_size = 3.2, 1.6, 2.5
+    cv2.line(canvas, start, end, halo, max(3, round(halo_width * scale)), cv2.LINE_AA)
+    cv2.line(canvas, start, end, stroke, max(1, round(stroke_width * scale)), cv2.LINE_AA)
+    if not replay:
+        cv2.circle(canvas, end, max(3, round(3.5 * scale)), (12, 20, 26, 240), -1, cv2.LINE_AA)
+    cv2.circle(canvas, end, max(3 if replay else 2, round(tip_size * scale)), tip, -1, cv2.LINE_AA)
+
+
+def clamped_rectangle(x0, y0, x1, y1, size):
+    width, height = size
+    left, right = sorted((min(max(x0, 0), width - 1), min(max(x1, 0), width - 1)))
+    top, bottom = sorted((min(max(y0, 0), height - 1), min(max(y1, 0), height - 1)))
+    return [[left, top], [right, top], [right, bottom], [left, bottom]]
 
 
 def _place_label_box(unit_box, box_w, box_h, frame_w, frame_h, scale, integral, ds, placed_boxes):
@@ -402,7 +448,7 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
 
     occ = np.zeros((height, width), np.uint8)
     bindings = state.units.bindings
-    unconfirmed_ids = set(getattr(state, "registration_unconfirmed", ())) if state.stage == "register" else set()
+    unconfirmed_ids = set(state.registration_unconfirmed) if state.stage == "register" else set()
     pred_trays = prediction.get("trays", {})
     held_ids = set()
     if trays and state.stage == "playback" and state.mode == "live" and state.board.image_to_plane is not None:
@@ -498,12 +544,7 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
         for kind, group in groups:
             for box, entry, dist in group:
                 _, unit_box, label, dot, border_bgr, object_id, is_active = entry
-                if dist > round(9 * scale):
-                    p_lbl, p_unit = nearest_rect_points(box, unit_box)
-                    cv2.line(rgba, p_lbl, p_unit, (12, 20, 26, 220), max(3, round(3.2 * scale)), cv2.LINE_AA)
-                    cv2.line(rgba, p_lbl, p_unit, (*border_bgr, 245), max(1, round(1.6 * scale)), cv2.LINE_AA)
-                    cv2.circle(rgba, p_unit, max(3, round(3.5 * scale)), (12, 20, 26, 240), -1, cv2.LINE_AA)
-                    cv2.circle(rgba, p_unit, max(2, round(2.5 * scale)), (237, 243, 247, 255), -1, cv2.LINE_AA)
+                draw_badge_leader(rgba, box, unit_box, dist, border_bgr, scale)
                 badges.append(badge_dict(
                     box, width, height, label, dot, border_bgr,
                     kind=kind, object_id=object_id, unit_id=bindings.get(object_id, ""),
@@ -584,7 +625,7 @@ class BoardRenderer:
             tuple((object_id, unit_id, unit_list_side(state, unit_id),
                    unit_badge_label(state, unit_id) if labels else "")
                   for object_id, unit_id in sorted(state.units.bindings.items())),
-            tuple(getattr(state, "registration_unconfirmed", ())) if state.stage == "register" else (),
+            state.registration_unconfirmed if state.stage == "register" else (),
             tuple(prompt["click_id"] for prompt in state.registration_prompts) if state.stage == "register" else (),
         )
 
@@ -786,25 +827,7 @@ class BoardRenderer:
             if len(pts) >= 2:
                 cv2.polylines(rgba, [pts], False, (14, 22, 28, 230), max(4, round(4.4 * scale)), cv2.LINE_AA)
                 cv2.polylines(rgba, [pts], False, (*SELECTION_BGR, 255), max(2, round(2.2 * scale)), cv2.LINE_AA)
-            node_r = max(10, round(11.0 * scale))
-            font = ui_font(max(13, round(14 * scale)), bold=True)
-            for idx, (px, py) in enumerate(pts, start=1):
-                cv2.circle(rgba, (int(px), int(py)), node_r + 2, (14, 22, 28, 245), -1, cv2.LINE_AA)
-                cv2.circle(rgba, (int(px), int(py)), node_r, (*SELECTION_BGR, 255), -1, cv2.LINE_AA)
-                label = str(idx)
-                bbox = font.getbbox(label)
-                tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-                x0 = max(0, int(px - node_r))
-                y0 = max(0, int(py - node_r))
-                x1 = min(width, x0 + node_r * 2)
-                y1 = min(height, y0 + node_r * 2)
-                if x1 > x0 and y1 > y0:
-                    pil_roi = Image.fromarray(rgba[y0:y1, x0:x1], "RGBA")
-                    ImageDraw.Draw(pil_roi).text(
-                        ((x1 - x0 - tw) // 2 - bbox[0], (y1 - y0 - th) // 2 - bbox[1]),
-                        label, font=font, fill=(28, 22, 14, 255),
-                    )
-                    rgba[y0:y1, x0:x1] = np.asarray(pil_roi)
+            draw_numbered_vertices(rgba, pts, scale, fill=(*SELECTION_BGR, 255), outline=(14, 22, 28, 245))
 
         if has_flow:
             flow.draw_interactive(state, rgba)

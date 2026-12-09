@@ -1,3 +1,4 @@
+import MatchTheme 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -5,11 +6,10 @@ import QtQuick.Layouts
 Rectangle {
     id: panel
     property var rows: []
-    readonly property Theme theme: Theme {}
 
-    radius: theme.radiusLg
-    color: theme.bgSurface
-    border.color: theme.border
+    radius: Theme.radiusLg
+    color: Theme.bgSurface
+    border.color: Theme.border
 
     function loadFields() {
         rows = (flow.fields || []).map(row => ({
@@ -40,13 +40,13 @@ Rectangle {
             spacing: 8
             Rectangle {
                 width: 8; height: 8; radius: 4
-                color: panel.theme.selection
+                color: Theme.selection
             }
             Text {
                 text: flow.formTitle || "Unit information"
-                color: panel.theme.ink
-                font.family: panel.theme.fontDisplay
-                font.pixelSize: panel.theme.textLg
+                color: Theme.ink
+                font.family: Theme.fontDisplay
+                font.pixelSize: Theme.textLg
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
                 elide: Text.ElideRight
@@ -65,7 +65,7 @@ Rectangle {
             }
         }
 
-        Rectangle { Layout.fillWidth: true; height: 1; color: panel.theme.borderSoft }
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSoft }
 
         ScrollView {
             Layout.fillWidth: true
@@ -90,8 +90,8 @@ Rectangle {
                         Text {
                             visible: fieldCol.modelData.kind !== "bool"
                             text: fieldCol.modelData.label
-                            color: panel.theme.inkSecondary
-                            font.pixelSize: panel.theme.textXs
+                            color: Theme.inkSecondary
+                            font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                             Layout.fillWidth: true
                             elide: Text.ElideRight
@@ -105,7 +105,6 @@ Rectangle {
                         }
 
                         ConsoleTextField {
-                            fieldTheme: panel.theme
                             Layout.fillWidth: true
                             visible: fieldCol.modelData.kind === "text" || fieldCol.modelData.kind === "number"
                             text: (fieldCol.modelData.kind === "text" || fieldCol.modelData.kind === "number")
@@ -114,69 +113,15 @@ Rectangle {
                             onTextEdited: panel.rows[fieldCol.index].value = text
                         }
 
-                        // Segmented A / B selector for side / army
-                        Rectangle {
-                            id: sidePicker
+                        SegmentedBar {
                             visible: fieldCol.modelData.kind === "side"
-                            property string selectedSide: fieldCol.modelData.kind === "side"
-                                                          ? String(fieldCol.modelData.value || "").trim().toUpperCase() : ""
+                            variant: "side"
+                            selectedKey: visible ? String(fieldCol.modelData.value || "").trim().toUpperCase() : ""
                             Layout.fillWidth: true
-                            implicitHeight: 34
-                            radius: panel.theme.radiusSm
-                            color: panel.theme.bgTrack
-                            border.color: panel.theme.border
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.margins: 3
-                                spacing: 4
-
-                                Repeater {
-                                    model: [
-                                        { id: "A", label: "Side A" },
-                                        { id: "B", label: "Side B" }
-                                    ]
-                                    Button {
-                                        id: sideBtn
-                                        required property var modelData
-                                        objectName: "unitSide_" + modelData.id
-                                        readonly property bool isA: modelData.id === "A"
-                                        readonly property bool isSelected: sidePicker.selectedSide === modelData.id
-                                        readonly property color tone: isA ? panel.theme.sideA : panel.theme.sideB
-                                        readonly property color toneSoft: isA ? panel.theme.sideASoft : panel.theme.sideBSoft
-                                        readonly property color toneBorder: isA ? panel.theme.sideABorder : panel.theme.sideBBorder
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        onClicked: {
-                                            sidePicker.selectedSide = sideBtn.modelData.id
-                                            panel.rows[fieldCol.index].value = sideBtn.modelData.id
-                                        }
-                                        background: Rectangle {
-                                            radius: panel.theme.radiusXs
-                                            color: sideBtn.isSelected ? sideBtn.toneSoft
-                                                 : (sideBtn.hovered ? panel.theme.bgSubtle : "transparent")
-                                            border.width: sideBtn.isSelected ? 1 : 0
-                                            border.color: sideBtn.toneBorder
-                                        }
-                                        contentItem: RowLayout {
-                                            spacing: 6
-                                            Item { Layout.fillWidth: true }
-                                            Rectangle {
-                                                width: 7; height: 7; radius: 4
-                                                color: sideBtn.tone
-                                                opacity: sideBtn.isSelected ? 1.0 : 0.45
-                                            }
-                                            Text {
-                                                text: sideBtn.modelData.label
-                                                color: sideBtn.isSelected ? panel.theme.ink : panel.theme.inkSecondary
-                                                font.family: panel.theme.fontBody
-                                                font.pixelSize: panel.theme.textSm
-                                                font.weight: sideBtn.isSelected ? Font.DemiBold : Font.Normal
-                                            }
-                                            Item { Layout.fillWidth: true }
-                                        }
-                                    }
-                                }
+                            segments: [{ key: "A", label: "Side A" }, { key: "B", label: "Side B" }]
+                            onActivated: key => {
+                                selectedKey = key
+                                panel.rows[fieldCol.index].value = key
                             }
                         }
 
@@ -190,22 +135,22 @@ Rectangle {
                             text: fieldCol.modelData.kind === "rules" ? String(fieldCol.modelData.value || "") : ""
                             wrapMode: TextEdit.Wrap
                             selectByMouse: true
-                            color: panel.theme.ink
+                            color: Theme.ink
                             placeholderText: "e.g. Crushing Strength(1), Fly, Nimble"
-                            placeholderTextColor: panel.theme.inkMuted
-                            selectionColor: panel.theme.accentSoft
-                            selectedTextColor: panel.theme.ink
-                            font.family: panel.theme.fontBody
-                            font.pixelSize: panel.theme.textSm
+                            placeholderTextColor: Theme.inkMuted
+                            selectionColor: Theme.accentSoft
+                            selectedTextColor: Theme.ink
+                            font.family: Theme.fontBody
+                            font.pixelSize: Theme.textSm
                             leftPadding: 10
                             rightPadding: 10
                             topPadding: 7
                             bottomPadding: 7
                             background: Rectangle {
-                                radius: panel.theme.radiusSm
-                                color: panel.theme.bgTrack
+                                radius: Theme.radiusSm
+                                color: Theme.bgTrack
                                 border.width: rulesArea.activeFocus ? 1.5 : 1
-                                border.color: rulesArea.activeFocus ? panel.theme.selection : panel.theme.border
+                                border.color: rulesArea.activeFocus ? Theme.selection : Theme.border
                             }
                             onTextChanged: {
                                 if (fieldCol.modelData.kind === "rules" && fieldCol.index >= 0 && fieldCol.index < panel.rows.length) {
@@ -218,9 +163,9 @@ Rectangle {
                             Layout.fillWidth: true
                             visible: fieldCol.modelData.kind === "readonly"
                             implicitHeight: refText.implicitHeight + 12
-                            radius: panel.theme.radiusSm
-                            color: panel.theme.bgSubtle
-                            border.color: panel.theme.borderSoft
+                            radius: Theme.radiusSm
+                            color: Theme.bgSubtle
+                            border.color: Theme.borderSoft
 
                             TextEdit {
                                 id: refText
@@ -231,9 +176,9 @@ Rectangle {
                                 readOnly: true
                                 selectByMouse: true
                                 wrapMode: TextEdit.Wrap
-                                color: panel.theme.ink
-                                font.family: panel.theme.fontBody
-                                font.pixelSize: panel.theme.textXs
+                                color: Theme.ink
+                                font.family: Theme.fontBody
+                                font.pixelSize: Theme.textXs
                             }
                         }
 
@@ -267,23 +212,7 @@ Rectangle {
             }
         }
 
-        Rectangle {
-            visible: flow.formError.length > 0
-            Layout.fillWidth: true
-            implicitHeight: errTxt.implicitHeight + 12
-            radius: panel.theme.radiusSm
-            color: panel.theme.dangerSoft
-            border.color: panel.theme.dangerBorder
-            Text {
-                id: errTxt
-                anchors.fill: parent
-                anchors.margins: 6
-                text: flow.formError
-                color: panel.theme.modeRecovery
-                wrapMode: Text.WordWrap
-                font.pixelSize: panel.theme.textXs
-            }
-        }
+        ErrorBanner { message: flow.formError }
 
         RowLayout {
             Layout.fillWidth: true
@@ -299,7 +228,7 @@ Rectangle {
                 text: "Save"
                 primary: true
                 Layout.fillWidth: true
-                onClicked: flow.saveForm(panel.rows)
+                onClicked: flow.saveProfile(panel.rows)
             }
         }
     }
