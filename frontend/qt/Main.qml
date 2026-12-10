@@ -46,7 +46,7 @@ ApplicationWindow {
     readonly property var badgeStyle: Theme.modeStyle(window.table ? "table" : window.terrainMode ? "terrain"
                                                      : !window.live ? "register" : flowKind)
 
-    title: "Match console · " + badgeStyle.title
+    title: "RankSight · " + badgeStyle.title
     color: Theme.bgCanvas
     font.family: Theme.fontBody
     font.pixelSize: Theme.textMd

@@ -1,4 +1,6 @@
-# Board Game Augmentation
+# RankSight
+
+> A vision-based tactical console for rank-and-flank tabletop wargame match videos.
 
 [中文](#中文) | [English](#english)
 
@@ -140,8 +142,8 @@ The batch saves the registration seed and up to 300 later observations. Copy the
 
 ```powershell
 # 示例：创建虚拟环境（Conda 或 venv 均可）
-conda create -n tabletop-aug python=3.13 -y
-conda activate tabletop-aug
+conda create -n RankSight python=3.13 -y
+conda activate RankSight
 
 # NVIDIA 示例，适用于兼容 CUDA 13.0 的驱动
 python -m pip install torch==2.13.0 torchvision==0.28.0 --index-url https://download.pytorch.org/whl/cu130

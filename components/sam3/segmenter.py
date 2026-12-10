@@ -68,7 +68,7 @@ class Sam3Segmenter:
 
     Uses cached weights only. Automatic device selection prefers the GPU with
     the most memory, including AMD GPUs exposed via torch.cuda. FP32 matches
-    the existing sam3-demo environment's working ROCm configuration.
+    the project's RankSight environment's working ROCm configuration.
     """
 
     def __init__(self, model_id="facebook/sam3", device=None):

@@ -15,14 +15,14 @@ SAM3 在首帧完成点击分割、撤回与 type 绑定，并一次保存 refer
 本机已准备好权重和独立依赖；新机器或缺失文件时先运行：
 
 ```powershell
-conda run --no-capture-output -n sam3-demo python -m tools.setup_tracking --backend edgetam
+conda run --no-capture-output -n RankSight python -m tools.setup_tracking --backend edgetam
 ```
 
 脚本将固定版本的 EdgeTAM 模型放入 `outputs/model_cache`，可选包放入 `outputs/tracking_dependencies`。不会升级或替换当前 torch、torchvision、Transformers、NumPy；结果和哈希记在 `outputs/model_cache/setup_edgetam.json`。这些资产不提交到仓库。
 
 ```powershell
 # SAM3 首帧注册 → EdgeTAM 视频传播
-conda run --no-capture-output -n sam3-demo python -m frontend inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --seconds 30 --tracker edgetam --inference-fps 10
+conda run --no-capture-output -n RankSight python -m frontend inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --seconds 30 --tracker edgetam --inference-fps 10
 ```
 
 每次仍先确认桌角／尺寸，再注册和绑定。EdgeTAM 在启动准备期间加载；首次播放先把最终注册 masks 交给 EdgeTAM 初始化，完成后才启动视频时钟，避免冷启动消耗整个短片区间。S 只完成保存，首次播放再初始化传播后端。R 清空本局会话，保留已加载权重；不自动编辑播放中的历史提示。

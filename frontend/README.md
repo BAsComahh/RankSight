@@ -3,7 +3,7 @@
 Qt 是唯一的桌面视频客户端。它提供首帧注册、Live 几何查询、恢复候选审核和手动矫正、B08、单位资料与地形编辑，以及 Replay。安装、启动和交互见 [Qt 客户端](qt/README.md)。
 
 ```powershell
-conda run --no-capture-output -n sam3-demo python -m frontend.qt inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --seconds 30
+conda run --no-capture-output -n RankSight python -m frontend.qt inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --seconds 30
 ```
 
 `python -m frontend` 和 `python -m tools.sam3_registration` 使用同一个 Qt 入口。2026-12-09 退役独立图片、桌角及边界诊断工具，桌面检测和托盘拟合继续在视频流程使用。无窗口调用使用 [MatchApplication](../application/README.md)。

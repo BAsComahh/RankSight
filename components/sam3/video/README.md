@@ -11,7 +11,7 @@ Transformers 5.18.0 的 `init_video_session` 与 `add_inputs_to_inference_sessio
 完整视频示范从 [frontend](../../../frontend/README.md) 启动：
 
 ```powershell
-conda run --no-capture-output -n sam3-demo python -m frontend inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --units inputs/units.example.json --seconds 30
+conda run --no-capture-output -n RankSight python -m frontend inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --units inputs/units.example.json --seconds 30
 ```
 
 先确认原图桌角，再 Homography 拉正，在拉正帧中注册并传播。权重启动即加载；首帧特征等变换确定后准备。界面和导出规则见前端及 registration 文档。

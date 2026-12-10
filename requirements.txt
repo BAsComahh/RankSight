@@ -1,4 +1,4 @@
-# Python >= 3.12; versions verified in sam3-demo (Python 3.13.16).
+# Python >= 3.12; versions verified in RankSight (Python 3.13.16).
 # Install with: python -m pip install -r requirements.txt
 
 # Image processing and desktop previews.

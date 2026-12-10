@@ -1,4 +1,4 @@
-# Qt 注册与 Live 控制台
+# RankSight Qt 注册与 Live 控制台
 
 2026-12-09 退役运行期 DVMNet 正面估计。注册 F 仍可保存和恢复。直播右侧 A／B 列表保留 Estimated 和待审核候选。缺失单位在正常传播中重新出现原 ID 的有效 mask 时恢复追踪并清掉提示，查询在取得有效托盘后恢复。
 
@@ -15,10 +15,9 @@ Terrain 默认选择 **Polygon**。SAM3 就绪后可切换到 **Click prompt**�
 Qt 是桌面视频客户端。它通过 MatchApplication 提供注册及存档载入、Live、恢复、B08、表单和 Replay。真实模型、原生交互仍待完整验收。
 
 ```powershell
-cd 'C:\Users\vasco\Desktop\FInal Project'
-# 按根目录 README 先安装适合目标 GPU 的 PyTorch，再安装项目依赖。
-& 'C:\Users\vasco\miniconda3\envs\sam3-demo\python.exe' -m pip install -r requirements.txt
-& 'C:\Users\vasco\miniconda3\envs\sam3-demo\python.exe' -m frontend.qt 'inputs\Ja5-2RIOBXU_full.mp4' --start 3600
+# 在项目根目录运行（先按根目录 README 安装适合目标 GPU 的 PyTorch，再安装项目依赖）：
+& 'C:\Users\vasco\miniconda3\envs\RankSight\python.exe' -m pip install -r requirements.txt
+& 'C:\Users\vasco\miniconda3\envs\RankSight\python.exe' -m frontend.qt 'inputs\Ja5-2RIOBXU_full.mp4' --start 3600
 ```
 
 完整视频为 9:35:57、1080p／60fps，已下载到 inputs，来源见 [记录](../../inputs/Ja5-2RIOBXU_full.source.json)，大视频不进入 Git。前半小时是待机画面，示例从 01:00:00 的该场第一回合开始，单位比原 02:30:00 片段分散；`--start` 为完整视频中的秒数，原片段仍可使用。
@@ -26,7 +25,7 @@ cd 'C:\Users\vasco\Desktop\FInal Project'
 复用标注：注册页顶部点 `Load registration`，选择原存档内的 `prompts.json`；等待模型就绪后点 `Start video`。也可直接启动：
 
 ```powershell
-conda run --no-capture-output -n sam3-demo python -m frontend.qt inputs/Ja5-2RIOBXU_full.mp4 --registration outputs/sam3_registration/frame_5b58dfca4481
+conda run --no-capture-output -n RankSight python -m frontend.qt inputs/Ja5-2RIOBXU_full.mp4 --registration outputs/sam3_registration/frame_5b58dfca4481
 ```
 
 该存档包含24个对象，自动定位到45:00；存档帧覆盖 `--start`，`--seconds` 从该帧计时，省略则播到结尾。载入恢复初始mask、原单位ID／类型／属性、桌面标定、地形及已有矩形，注册保持锁定。每次载入新建reference／history目录，原存档不改写；不恢复上次播放进度、追踪器内部记忆或中途失败状态。视频帧不匹配、文件不全会显示拒绝原因；要换存档先Reset。

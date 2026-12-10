@@ -272,7 +272,7 @@ class EdgeTamTracker:
             except ImportError as error:
                 raise RuntimeError(
                     f"EdgeTAM dependencies are unavailable ({error}). Use the project's "
-                    "sam3-demo environment with compatible torch/torchvision and "
+                    "RankSight environment with compatible torch/torchvision and "
                     "Transformers 5.18.0, whose EdgeTamVideoModel and mask-prompt "
                     f"Sam2VideoProcessor APIs this adapter uses. See {_DOCUMENTATION}."
                 ) from error

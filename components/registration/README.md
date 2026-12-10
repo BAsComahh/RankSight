@@ -40,13 +40,13 @@ folder = save_registration(frame, overlay, references, metadata, "outputs/sam3_r
 `pdf_reader.py` 首版读取 Mantic Companion 导出的文字层军表，已用本项目两份 2026 US Masters PDF 实跑核对。使用 pypdf，不调用模型、OCR 或外部 PDF 命令。其他排版或扫描版不保证支持，无法识别或合计不一致时报错。
 
 ```powershell
-conda run --no-capture-output -n sam3-demo python -m tools.read_unit_list inputs/army_lists/us_masters_2026/Ryan_Lampien_Elves.pdf --sides Red --output outputs/unit_lists/ryan_lampien.json
+conda run --no-capture-output -n RankSight python -m tools.read_unit_list inputs/army_lists/us_masters_2026/Ryan_Lampien_Elves.pdf --sides Red --output outputs/unit_lists/ryan_lampien.json
 ```
 
 可一次读取双方军表；`--sides` 顺序对应输入 PDF，不指定时 `side` 保持未知：
 
 ```powershell
-conda run --no-capture-output -n sam3-demo python -m tools.read_unit_list inputs/army_lists/us_masters_2026/Sam_Moore_Northern_Alliance.pdf inputs/army_lists/us_masters_2026/Ryan_Lampien_Elves.pdf --sides Blue Red --output outputs/unit_lists/masters_2026.json
+conda run --no-capture-output -n RankSight python -m tools.read_unit_list inputs/army_lists/us_masters_2026/Sam_Moore_Northern_Alliance.pdf inputs/army_lists/us_masters_2026/Ryan_Lampien_Elves.pdf --sides Blue Red --output outputs/unit_lists/masters_2026.json
 ```
 
 导出 JSON 可由 `UnitRoster.load` 或前端参数载入；普通界面操作可直接使用 `Import list A`／`Import list B` 选择 PDF 或单方 JSON，无需先转换文件。独立 CLI 转换不会替换运行中的名单。多方合并 JSON 可供独立接口使用，分方按钮每次只接受单方名单。重新导入该方时重新核对 mask 绑定，不能把旧 type 编号直接视为新军表对应。

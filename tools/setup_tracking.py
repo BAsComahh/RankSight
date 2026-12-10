@@ -1,6 +1,6 @@
 """Fetch pinned optional tracking assets without changing the active Python environment.
 
-Run with the project's sam3-demo Python: python tools/setup_tracking.py --backend edgetam
+Run with the project's RankSight Python: python tools/setup_tracking.py --backend edgetam
 """
 
 import argparse

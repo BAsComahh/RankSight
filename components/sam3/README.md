@@ -32,10 +32,10 @@ second = segmenter.segment("inputs/test2.png", "miniature", threshold=0.5)
 正式工具 `tools/sam3_registration.py` 已切换为视频点击注册。原视频 demo 的实现移入 [video/](video/README.md)，demo 目录已移除。
 
 ```powershell
-conda run --no-capture-output -n sam3-demo python -m tools.sam3_registration inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --seconds 30 --inference-fps 2
+conda run --no-capture-output -n RankSight python -m tools.sam3_registration inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --seconds 30 --inference-fps 2
 ```
 
-在 Qt Registration 中左键／右键添加正负点，也可用 Rectangle 或 Four corners 手绘。首次开始播放会保存并锁定注册，后续流程保持源播放与追踪。`R` 重置，`S` 确认完成并保存。视频原速前进，单个后台线程按设定上限运行模型。`--tracker cutie|edgetam` 可将最终首帧 mask 交给候选后端，见 [tracking](../tracking/README.md)。
+在 Qt Registration 中左键／右键添加正负点，也可用 Rectangle 或 Four corners 手绘。首次开始播放会保存并锁定注册，后续流程保持源播放与追踪。`R` 重置，`S` 确认完成并保存。视频原速前进，单个后台线程按设定上限运行模型。最终首帧 mask 交给 EdgeTAM 传播后端，见 [tracking](../tracking/README.md)。
 
 标注期间只在内存中保留草稿，完成注册时一次性保存匹配的完整帧、叠加图、各对象的全图二值 mask、裁剪图、透明背景切图及 `instances.json`。素材接口为 `components.registration.extract_references(frame, prediction, source=...)`，工作流也提供 `Registration.extract_references()`。详情和数据格式见 [registration](../registration/README.md)，模型会话见 [video/README.md](video/README.md)。
 
