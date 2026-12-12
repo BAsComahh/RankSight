@@ -6,6 +6,7 @@ import hashlib
 import json
 from math import floor
 from pathlib import Path
+import shutil
 from time import sleep
 
 import numpy as np
@@ -52,6 +53,14 @@ def _drain(match, done):
         sleep(.004)
 
 
+def _flush_history(data, store):
+    while store.saved_sequence < data._history_sequence:
+        data.poll_history()
+        if store.error:
+            raise OSError(f"Cannot save offline history: {store.error}")
+        sleep(.004)
+
+
 def _sample(session, store, root, manifest, second, *, render_only=False):
     data, current = session.data, session.data.current
     prediction, metadata = current.prediction, current.prediction_metadata
@@ -69,11 +78,7 @@ def _sample(session, store, root, manifest, second, *, render_only=False):
         # A failed batch cannot carry an earlier tray into this observation.
         data.record_history(source=metadata, observation=({**prediction, "trays": {}},
                             current.prediction_frame, metadata))
-    while store.saved_sequence < data._history_sequence:
-        data.poll_history()
-        if store.error:
-            raise OSError(f"Cannot save offline history: {store.error}")
-        sleep(.004)
+    _flush_history(data, store)
 
     masks = np.asarray(prediction["masks"], dtype=bool)
     row = {"metadata": metadata, "ids": [int(obj) for obj in prediction["object_ids"]],
@@ -229,6 +234,8 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
         _publish(root, manifest)
         if restored is None:
             _drain(match, lambda: session.startup_ready and not session.worker.busy)
+            # Tracker initialization replaces the prediction and clears the initial fronts.
+            _sample(session, store, root, manifest, 0)
             index = start + floor(fps)
             if index <= session.end_index:
                 receipt = match.start()
@@ -236,14 +243,22 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
                     raise ValueError(receipt.reason)
                 _drain(match, lambda: session.worker.tracker_initialized and not session.pending_play
                        and not session.worker.busy and (not checkpointing or not session.trays.busy))
+        elif origin_second == 0:
+            # The checkpoint holds the initialized tracker, but the timeline starts at registration.
+            shutil.copyfile(resume / checkpoints.SEED_SAMPLE, root / "samples" / "000000.npz")
+            manifest["samples"].append({"second": 0, "frame": session.source.frame_index})
+            _publish(root, manifest)
+        else:
+            _sample(session, store, root, manifest, 0, render_only=True)
         if capture_at:
             if guards is None:
                 guards = checkpoints.source_guard(archive, identity, video_path=video)
             guards["runtime"] = checkpoints.runtime_guard(session)
 
-        def take_sample(second):
-            _sample(session, store, root, manifest, second, render_only=restored is not None and second == 0)
+        def capture_checkpoint(second):
             if second in capture_at:
+                _flush_history(session.data, store)
+                manifest["history_cutoff"] = store.saved_sequence
                 path, meta = checkpoints.save(session, root / "checkpoints", second, guards)
                 manifest["checkpoints"].append({"path": path.relative_to(root).as_posix(),
                                                 **{key: meta[key] for key in ("second", "frame", "history_cutoff",
@@ -251,14 +266,15 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
                 _publish(root, manifest)
                 print(f"Checkpoint +{second}s, source frame {meta['frame']}: {path}", flush=True)
 
-        take_sample(0)
+        capture_checkpoint(0)
         for second in range(1, seconds + 1):
             index = start + floor((origin_second + second) * fps)
             if index > session.end_index:
                 break
             session.request_offline_frame(index)
             _drain(match, lambda: not session.worker.busy and not session.trays.busy and not session._offline_pending_frame)
-            take_sample(second)
+            _sample(session, store, root, manifest, second)
+            capture_checkpoint(second)
             print(f"{second}/{seconds}s  source frame {index}", flush=True)
         if checkpointing:
             if session.experimental_recovery:

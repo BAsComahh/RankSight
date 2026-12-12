@@ -15,6 +15,7 @@ import numpy as np
 from components.file_io import compact_json, rename_path
 from components.history import SCHEMA_VERSION
 from components.homography import transform_points
+from components.image_io import load_image
 from components.motion_history import MotionRecorder
 from components.replay import _rebuild_records
 from components.replay_frames import event_frame_key, replay_frame_score, save_replay_frame
@@ -77,6 +78,26 @@ def _filter_samples(root, manifest, min_mask_iou, unit_ids):
     return samples, dict(sorted(rejected.items()))
 
 
+def _registration_mask(folder, obj, uid, entry, board):
+    """Older sample zero can contain the tracker output instead of the registration seed."""
+    root = folder / f"object_{obj:03d}"
+    selection, mask_path = root / "selection.json", root / "mask.png"
+    if not selection.is_file() or not mask_path.is_file():
+        return None
+    item = json.loads(selection.read_text(encoding="utf-8-sig"))
+    source = item.get("source") or {}
+    if (item.get("object_id") != obj or item.get("unit_id") != uid or item.get("mask") != mask_path.name
+            or source.get("frame_index") != entry["observation_frame_index"]
+            or source.get("calibration_version") != entry["calibration_version"]
+            or source.get("homography", {}).get("matrix") != board["homography"]["matrix"]
+            or source.get("image_size") != board["homography"]["output_size"]):
+        return None
+    mask = load_image(mask_path, mode="gray")
+    if list(mask.shape[::-1]) != source["image_size"]:
+        raise ValueError(f"Registration mask dimensions disagree for {uid}")
+    return mask
+
+
 def _rebuild_database(path, manifest, samples, min_mask_iou):
     recorder = MotionRecorder(**MOTION_PARAMETERS)
     objects = {row["unit_id"]: row["object_id"] for row in manifest["roster"]["bindings"]}
@@ -118,7 +139,12 @@ def _rebuild_database(path, manifest, samples, min_mask_iou):
                     raise ValueError(f"No offline mask sample for geometry frame {index}")
                 sample_path, sample_version, saved_scores = sample
                 saved = saved_scores.get(unit_id)
-                if sample_version == version and saved is not None and saved[0] == unit["corners_mm"]:
+                seed = (_registration_mask(path.parent, objects[unit_id], unit_id, entry, board)
+                        if entry["kind"] == "registration" else None)
+                if seed is not None:
+                    corners = transform_points(unit["corners_mm"], plane_to_image[version])
+                    score = replay_frame_score(seed, corners, seed.shape)
+                elif sample_version == version and saved is not None and saved[0] == unit["corners_mm"]:
                     score = saved[1]
                 else:
                     mask = masks_at(sample_path).get(objects[unit_id])
@@ -211,9 +237,16 @@ def rebuild_offline_history(source_archive, video, output_dir, *, min_mask_iou=0
     stage = output.parent / f".offline-rebuild-{uuid4().hex}"
     stage.mkdir()
     try:
-        # Copy the database and any WAL first. SQLite only opens the staged copies.
-        shutil.copytree(source, stage, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("replay_frames", history.name + "-shm"))
+        # A checkpoint resumes the original history, never the filtered derivative.
+        def skip_originals(directory, names):
+            here = Path(directory)
+            skip = {"checkpoints"} if here == source else set()
+            if here == source / history.parent:
+                skip.update(("replay_frames", history.name + "-shm"))
+            return skip
+
+        manifest.pop("checkpoints", None)
+        shutil.copytree(source, stage, dirs_exist_ok=True, ignore=skip_originals)
         samples, rejected = _filter_samples(stage, manifest, min_mask_iou, unit_ids)
         calibrations, frames = _rebuild_database(stage / history, manifest, samples, min_mask_iou)
         (stage / history.parent / "replay_frames").mkdir()

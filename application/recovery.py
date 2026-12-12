@@ -16,6 +16,7 @@ class Recovery:
         self.preview_revision = 0
         self.active = self.committing = False
         self._candidate = self._preview = self.pending_prompt = self.pending_binding = None
+        self._candidate_is_manual_mask = False
         self._candidate_target_revisions = self._binding_target_revision = None
         self.manual_target = None
         self.review_unit_id = None
@@ -33,6 +34,7 @@ class Recovery:
 
     def _discard_candidate(self):
         candidate, self._candidate = self._candidate, None
+        self._candidate_is_manual_mask = False
         self._candidate_target_revisions = self._binding_target_revision = None
         if candidate is not None:
             if getattr(candidate, "owner_releases", False):
@@ -157,10 +159,6 @@ class Recovery:
             raise ValueError("Wait for automatic recovery to finish applying this unit's mask.")
 
     def _report_manual_target(self, unit_id):
-        if self._session.static_units is not None:
-            object_id = self._session.data.units.object_for(unit_id)
-            if object_id is not None:
-                self._session.invalidate_static_units((object_id,))
         self.manual_target = unit_id
         self.note = f"Draft correction for {unit_id}. Original tracking continues until confirmation."
         self._session.mark_changed()
@@ -168,13 +166,17 @@ class Recovery:
 
     @command
     def point(self, source_point, positive, reference):
-        snapshot = self._sample(reference)
-        point = transform_points(source_point, self._session.data.board.homography["matrix"])
         if self.busy:
             self.note = "Wait for the candidate update; playback continues."
             return CommandReceipt("rejected", self.note)
+        if self._candidate_is_manual_mask:
+            self.note = "Clear / Retry before adding points to a new candidate."
+            self._session.mark_changed(geometry=False)
+            return CommandReceipt("rejected", self.note)
+        snapshot = self._sample(reference)
         if not self.active or snapshot is None:
             return CommandReceipt("rejected", self.note)
+        point = transform_points(source_point, self._session.data.board.homography["matrix"])
         if self._candidate is None:
             if not positive:
                 self.note = "Start a candidate with a positive point."
@@ -213,6 +215,7 @@ class Recovery:
         self.review_unit_id = None
         self._set_preview(None)
         self._candidate = RecoveryCandidate()
+        self._candidate_is_manual_mask = True
         self._candidate_target_revisions = dict(self._session.worker.target_revisions)
         self.pending_prompt = {"kind": "recovery_seed_mask", "snapshot": snapshot, "mask": mask}
         self.note = "Building candidate from manual shape; playback continues."
@@ -223,6 +226,9 @@ class Recovery:
     def bind(self, unit_id, candidate_generation):
         if candidate_generation != self.candidate_generation or not self.active:
             raise ValueError("Recovery candidate changed; review the current candidate before confirming.")
+        if not self.committing and self._candidate is not None and self._candidate.cancelled.is_set():
+            self._invalidate_candidate()
+            return CommandReceipt("rejected", self.note)
         if self.busy or unit_id not in self.labels() or self._preview is None:
             raise ValueError("Wait for a current candidate and choose an available existing ID.")
         revision = self._session.worker.target_revisions.get(unit_id, 0)
@@ -240,10 +246,13 @@ class Recovery:
         self._session.mark_changed()
         return CommandReceipt("pending", request_id=self.candidate_generation)
 
-    def _reject_pending_binding(self, reason):
+    def _invalidate_candidate(self, note="Candidate is no longer available. Draw a new candidate or cancel."):
         self.pending_binding, self.committing = None, False
         self.clear_candidate()
-        self.note = f"Recovery failed because {reason}. Draw a new candidate or cancel."
+        self.note = note
+
+    def _reject_pending_binding(self, reason):
+        self._invalidate_candidate(f"Recovery failed because {reason}. Draw a new candidate or cancel.")
 
     def take_request(self):
         if self.pending_prompt is not None:
@@ -254,6 +263,9 @@ class Recovery:
                             "point_source": pending["point_source"]})
             return pending["kind"], {**snapshot, "recovery_candidate": self._candidate, "prompt": prompt}
         if self.pending_binding is not None:
+            if self._candidate.cancelled.is_set():
+                self._reject_pending_binding("the candidate is no longer available")
+                return None
             session = self._session
             data = session.data
             unit_id = data.units.bindings[self.pending_binding]
@@ -292,6 +304,9 @@ class Recovery:
         candidate = request.get("recovery_candidate")
         if candidate is not self._candidate:
             return
+        if candidate.cancelled.is_set() and not request.get("recovery_consumed"):
+            self._invalidate_candidate()
+            return
         if request["kind"] == "recovery_commit":
             self.committing = False
             if error is None and request.get("recovery_applied"):
@@ -316,6 +331,9 @@ class Recovery:
                 self.cancel()
         elif self.pending_binding is not None and error is not None:
             self._reject_pending_binding(f"candidate could not reach the matching frame ({error})")
+            return
+        elif self.review_unit_id is not None and prediction is not None and not prediction["masks"][0].any():
+            self._invalidate_candidate()
             return
         elif self.active and not candidate.cancelled.is_set():
             if error is not None:
@@ -343,6 +361,7 @@ class Recovery:
         consumed = request.get("recovery_consumed")
         if cancelled:
             if request["kind"] != "recovery_commit" or not consumed:
+                self.accept(request, prediction, error)
                 return
             error = ValueError("Confirmed update was invalidated after the backend consumed it.")
         if request["kind"] == "recovery_commit" and consumed:

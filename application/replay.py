@@ -27,7 +27,8 @@ class Replay:
 
     @property
     def loading(self):
-        return self._index_future is not None
+        return (self._index_future is not None
+                or (self._index is not None and self._shown_step != (self._index, self.selected) and not self.error))
 
     @property
     def has_index(self):
@@ -35,6 +36,12 @@ class Replay:
 
     def _identity(self):
         return self._session.generation, self._session.data.history_store
+
+    def _set_scene(self, scene, shown_step=None):
+        if self._scene is not scene:
+            self._scene = scene
+            self.scene_revision += 1
+        self._shown_step = shown_step
 
     @command
     def clear(self):
@@ -44,8 +51,8 @@ class Replay:
             if future is not None:
                 future.cancel()
         self._index_future = self._scene_future = None
-        self._index = self._scene = None
-        self._shown_step = None
+        self._index = None
+        self._set_scene(None)
         self.steps = ()
         self.selected = 0
         self.error = ""
@@ -73,7 +80,8 @@ class Replay:
             self._index_future = self._executor.submit(read_replay_index, inputs)
         except Exception as error:
             self._index_future = None
-            self.error = str(error)
+            self.error = str(error) or type(error).__name__
+            self._set_scene(None)
         return CommandReceipt("rejected" if self.error else "pending", self.error, request_id=self.epoch)
 
     @command
@@ -86,6 +94,7 @@ class Replay:
         if selected != self.selected:
             self.selected = selected
             self.error = ""
+            self._set_scene(None)
             if self._scene_future is not None and self._scene_future.cancel():
                 self._scene_future = None
             return CommandReceipt("pending")
@@ -112,11 +121,18 @@ class Replay:
                 index = future.result()
                 steps = index.steps
             except Exception as error:
-                self.error = str(error)
+                self.error = str(error) or type(error).__name__
+                self._set_scene(None)
             else:
                 self._index, self.steps = index, freeze(steps)
                 self.selected = (max(0, len(steps) - 1) if opening else
                                  next((i for i, step in enumerate(steps) if step["event_id"] == event_id), 0))
+                if self._scene is not None:
+                    # Retain the same event's scene while re-reading it, even if its ordinal moved.
+                    if steps and (self._scene["step"] | {"index": self.selected}) == steps[self.selected]:
+                        self._scene["step"]["index"] = self.selected
+                    else:
+                        self._set_scene(None)
                 self.error = ""
                 if self._scene_future is not None and self._scene_future.cancel():
                     self._scene_future = None
@@ -124,13 +140,12 @@ class Replay:
         if self._scene_future is not None and self._scene_future.done():
             future, self._scene_future = self._scene_future, None
             index, selected, epoch = self._scene_request
-            if index is self._index and selected == self.selected and epoch == self.epoch:
+            if index is self._index and selected == self.selected and epoch == self.epoch and not self.error:
                 try:
-                    self._scene = future.result()
-                    self._shown_step = index, selected
-                    self.scene_revision += 1
+                    self._set_scene(future.result(), (index, selected))
                 except Exception as error:
-                    self.error = str(error)
+                    self.error = str(error) or type(error).__name__
+                    self._set_scene(None)
                 changed = True
         if (self._index is not None and self._shown_step != (self._index, self.selected)
                 and not self.error and self._scene_future is None):

@@ -244,7 +244,7 @@ class ExperimentalRecovery(AutomaticRecovery):
 
     def after_main_observation(self, request):
         self._accept_main_clock(request)
-        self.accept_propagation(request)
+        self._accept_candidate_updates(request)
 
     def dormant_unit_ids(self):
         return {uid for uid, episode in self.episodes.items() if episode.dormant}

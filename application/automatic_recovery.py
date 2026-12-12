@@ -48,7 +48,11 @@ class AutomaticRecovery:
         return config.AUTO_RECOVERY_ENABLED
 
     def before_observation(self, request):
+        self._accept_candidate_updates(request)
+
+    def _accept_candidate_updates(self, request):
         self.accept_propagation(request)
+        # An automatic offer may have moved to manual review while this frame was in flight.
         manual = self._session.recovery
         for candidate, result, failure in request.get("automatic_updates", ()):
             if manual.owns_candidate(candidate):

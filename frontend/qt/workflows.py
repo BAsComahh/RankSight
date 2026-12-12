@@ -271,7 +271,7 @@ class Workflows(QObject):
                         unavailable.append(f"{uid} ({reason})")
             else:
                 dimensions = ""
-                bg_note = ""
+                bg_note = "Loading step…" if step is not None and replay.loading and not replay.error else ""
 
             step_unit = (step.get("unit_id") or "") if step else ""
             step_side = unit_list_side(state, step_unit, default="")

@@ -239,6 +239,7 @@ class GameData:
         self.rules.fronts.pop(object_id, None)
         try:
             self.accept_observation(prediction, frame, metadata, disappearance_seconds=disappearance_seconds)
+            self.current.overlay_epoch += 1
             self.record_history(kind=f"{method}_recovery", source=source,
                                 recovery={"unit_id": unit_id, "object_id": object_id, "method": method})
         except Exception:
@@ -261,6 +262,7 @@ class GameData:
             prediction = self.current.prediction
             unavailable = sorted(set(prediction.get("unavailable_ids", ())) | {object_id})
             self.current.prediction = withhold_objects(prediction, prediction.get("inactive_ids", ()), unavailable)
+            self.current.overlay_epoch += 1
         self.record_history(kind=f"{method}_recovery_failed", source=source,
                             recovery={"unit_id": unit_id, "object_id": object_id, "method": method})
 

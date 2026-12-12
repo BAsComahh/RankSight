@@ -29,6 +29,7 @@ from .offline import MANIFEST, read_packed_sample, unpack_sample_masks
 
 FORMAT = 1
 _INDEX = "checkpoint.json"
+SEED_SAMPLE = "registration_sample.npz"
 _DATA = "state.pickle"
 _TENSORS = "tensors.pt"
 _REFERENCES = "references"
@@ -298,6 +299,8 @@ def _frame_digest(frame):
 def _write_capsule_payload(folder, source_references, store, state, manifest):
     references = folder / _REFERENCES
     _copy_references(source_references, references)
+    if manifest["second"] == 0:
+        shutil.copyfile(source_references.parent / "samples" / "000000.npz", folder / SEED_SAMPLE)
     _backup(store, references / _HISTORY)
     _write_state(folder, state)
     manifest["files"] = _inventory(folder, _tree(folder))
@@ -381,6 +384,7 @@ def inspect(root, guards):
     if (not isinstance(meta.get("guards"), dict) or not isinstance(meta.get("files"), dict)
             or not {"runtime", *guards} <= meta["guards"].keys()
             or not {_DATA, _TENSORS, f"{_REFERENCES}/{_HISTORY}"} <= meta["files"].keys()
+            or (meta.get("second") == 0 and SEED_SAMPLE not in meta["files"])
             or any(type(meta.get(key)) is not int or meta[key] < 0
                    for key in ("frame", "second", "start_frame", "history_cutoff", "policy_cutoff"))
             or type(meta.get("fps")) not in (float, int) or not isfinite(meta["fps"]) or meta["fps"] < 1

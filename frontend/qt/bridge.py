@@ -153,6 +153,7 @@ class MatchBridge(QObject):
             queries.tick()
 
         in_replay = flow_kind == "replay"
+        returning_from_replay = not in_replay and self._video_key is not None and self._video_key[0] == "replay"
         if in_replay:
             video_frame = self.flow.render_video(state, state.current.frame)
             video_key = (flow_kind, self.flow.replay_view.image_key)
@@ -167,13 +168,14 @@ class MatchBridge(QObject):
                 self.match.present(state.source_ref)
             self._video_key = video_key
             self._image_revision += 1
-        # Hit tests use the shown observation, which can update independently of the video image.
-        self._shown = state
-
         if in_replay:
             self.renderer.suspend_overlay()
         else:
-            self._publish_live_overlays(state, selected=selected, target=target, queries=queries)
+            self._publish_live_overlays(
+                state, selected=selected, target=target, queries=queries, synchronous=self.offline or returning_from_replay,
+            )
+        # Hit tests use the shown observation, which can update independently of the video image.
+        self._shown = state
 
         active_badges = (
             [] if not self.show_labels
@@ -311,7 +313,7 @@ class MatchBridge(QObject):
             self.consoleChanged.emit()
         self.changed.emit()
 
-    def _publish_live_overlays(self, state, *, selected, target, queries):
+    def _publish_live_overlays(self, state, *, selected, target, queries, synchronous):
         overlay_updated, overlay_rgba = self.renderer.sync_overlay(
             state,
             selected=selected,
@@ -320,7 +322,7 @@ class MatchBridge(QObject):
             labels=self.show_labels,
             terrain=self.show_terrain,
             selected_terrain=self.flow.selected_terrain_id,
-            synchronous=self.offline,
+            synchronous=synchronous,
         )
         if overlay_updated:
             self.images.publish(overlay_rgba, kind="overlay")

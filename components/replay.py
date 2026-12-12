@@ -421,7 +421,8 @@ def read_replay_scene(index, step_index):
         key = observation["calibration_version"], sequence
         scene["display_observation"] = observation
         scene["background"] = _read_background(index, key, observation, scene["calibration"],
-            use_source=("replay_frame" in event or event.get("reconstructed_from_source", False)))
+            use_source=(step["kind"] == "registration" or "replay_frame" in event
+                        or event.get("reconstructed_from_source", False)))
         if scene["background"] is not None:
             scene["background_source"] = observation["observation_source"]
         if scene["background"] is None:
