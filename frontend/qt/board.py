@@ -593,6 +593,7 @@ class BoardRenderer:
         self._selection = self._target = None
         self._interactive_key = None
         self.badges = []
+        self.hit_units = None
         self.query_layers = QueryLayers()
 
     def close(self):
@@ -644,7 +645,10 @@ class BoardRenderer:
             state, size, selected=selected, masks=masks, trays=trays,
             labels=labels, terrain=terrain, selected_terrain=selected_terrain,
         )
-        return key, rgba, badges
+        hit_units = None
+        if state.current.prediction is not None and (masks or trays or labels):
+            hit_units = state.current.prediction, state.units.bindings
+        return key, rgba, badges, hit_units
 
     def sync_overlay(self, state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="",
                      synchronous=False):
@@ -661,17 +665,12 @@ class BoardRenderer:
             self._pending_overlay = self._in_flight_key = None
         if key == self._overlay_key:
             return False, None
-        size = state.current.frame.shape[1::-1]
+        args = (state, state.current.frame.shape[1::-1], selected, masks, trays, labels, terrain, selected_terrain)
         if synchronous:
-            self._overlay_key = key
-            rgba, badges = _bake_static_overlay(
-                state, size, selected=selected, masks=masks, trays=trays,
-                labels=labels, terrain=terrain, selected_terrain=selected_terrain,
-            )
-            self.badges = badges
+            self._overlay_key, rgba, self.badges, self.hit_units = self._bake_task(key, args)
             return True, rgba
         if key != self._in_flight_key:
-            self._pending_overlay = (key, (state, size, selected, masks, trays, labels, terrain, selected_terrain))
+            self._pending_overlay = (key, args)
             self._start_pending()
         return False, None
 
@@ -685,7 +684,7 @@ class BoardRenderer:
         future, self._future = self._future, None
         in_flight_key, self._in_flight_key = self._in_flight_key, None
         try:
-            key, rgba, badges = future.result()
+            key, rgba, badges, hit_units = future.result()
         except Exception:
             self._start_pending()
             return False, None
@@ -697,6 +696,7 @@ class BoardRenderer:
             return False, None
         self._overlay_key = key
         self.badges = badges
+        self.hit_units = hit_units
         self._start_pending()
         return True, rgba
 

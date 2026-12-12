@@ -56,9 +56,9 @@ def within_area_bounds(ratio, low, high):
     return low - 4 * ulp(low) <= ratio <= high + 4 * ulp(high)
 
 
-def usable_propagation(prediction, nominal_areas):
-    """Publish owned masks without altering backend results or score order."""
-    masks = prediction["masks"].copy()
+def usable_propagation(prediction, nominal_areas, *, take_ownership=False):
+    """Only the caller's freshly stacked publication buffer can be consumed in place."""
+    masks = prediction["masks"] if take_ownership else prediction["masks"].copy()
     for index, obj in enumerate(prediction["object_ids"]):
         if obj in nominal_areas:
             ratio = np.count_nonzero(masks[index]) / nominal_areas[obj]

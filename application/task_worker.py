@@ -359,7 +359,7 @@ class TaskWorker:
                 request["automatic_updates"].append((candidate, result, None))
             except Exception as error:
                 request["automatic_updates"].append((candidate, None, _detached_candidate_error(error)))
-        return usable_propagation(prediction, areas)
+        return usable_propagation(prediction, areas, take_ownership=prediction.pop("_owns_stacked_masks", False))
 
     def _merge_recovery_target(self, request, prediction, obj, mask, on_consumed, *, protected_ids=None):
         ids, masks = prediction["object_ids"], prediction["masks"]

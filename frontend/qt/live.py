@@ -226,20 +226,24 @@ class LiveSelection:
         return next((obj for obj, uid in state.units.bindings.items() if uid == unit_id), None)
 
     @staticmethod
-    def hit(state, x, y):
-        prediction = state.current.prediction or {}
+    def hit(state, x, y, hit_units=None):
+        prediction, bindings = hit_units or (state.current.prediction or {}, state.units.bindings)
         height, width = state.current.frame.shape[:2]
         if not (0 <= x < width and 0 <= y < height):
             return None
         ix, iy = int(x), int(y)
         for obj, mask in reversed(list(zip(prediction.get("object_ids", ()), prediction.get("masks", ())))):
-            if obj not in state.units.bindings:
+            unit_id = bindings.get(obj)
+            if unit_id is None:
                 continue
             tray = prediction.get("trays", {}).get(obj)
             on_mask = iy < mask.shape[0] and ix < mask.shape[1] and mask[iy, ix]
             if on_mask or (tray is not None and cv2.pointPolygonTest(
                     np.asarray(tray["corners_image"], np.float32), (float(x), float(y)), False) >= 0):
-                return state.units.bindings[obj]
+                if (state.units.bindings.get(obj) == unit_id and unit_id in state.units.units
+                        and not unit_removed(state, unit_id)):
+                    return unit_id
+                return None
         return None
 
     def unavailable(self, state, unit_id):
@@ -257,13 +261,13 @@ class LiveSelection:
             return "No accepted tray geometry is available for this unit."
         return ""
 
-    def click(self, state, x, y, positive=True):
+    def click(self, state, x, y, positive=True, *, hit_units=None):
         if state.stage != "playback":
             return
         if not positive:
             self.escape()
             return
-        unit_id = self.hit(state, x, y)
+        unit_id = self.hit(state, x, y, hit_units)
         if unit_id is None:
             self.clear()
             return

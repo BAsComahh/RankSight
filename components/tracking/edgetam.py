@@ -816,6 +816,7 @@ class EdgeTamTracker:
             pending_fallback = experimental and bool(self.session.obj_with_new_inputs)
             frozen = {} if pending_fallback else {obj: frozen_masks[obj] for obj in old_ids
                                                    if frozen_masks is not None and obj in frozen_masks}
+            union = None
             if len(frozen) > 1:
                 occupied = np.zeros(self._image_shape, dtype=bool)
                 overlap_mask = np.zeros(self._image_shape, dtype=bool)
@@ -825,13 +826,16 @@ class EdgeTamTracker:
                 if overlap_mask.any():
                     for obj in [obj for obj, mask in frozen.items() if (mask & overlap_mask).any()]:
                         frozen.pop(obj, None)
+                else:
+                    union = occupied
             run_ids = [obj for obj in old_ids if obj not in frozen]
             detached = None
             if frozen and run_ids:
                 old_recoverable, old_compact = frozenset(self._recoverable_ids), self._compact_roster
                 old_pending = list(self.session.obj_with_new_inputs)
                 detached = self._set_active_rows(old_ids, run_ids, {})
-                union = np.logical_or.reduce(list(frozen.values()))
+                if union is None:
+                    union = np.logical_or.reduce(list(frozen.values()))
                 if tray_core_references is not None:
                     optional["tray_core_references"] = tuple(ref for ref in tray_core_references
                                                               if ref.object_id in run_ids)
@@ -896,7 +900,9 @@ class EdgeTamTracker:
                         published[obj] = mask & ~union
                     published.update(frozen)
                     scores = dict(zip(run_ids, prediction.get("object_score_logits", ())))
+                    # This stack aliases neither the backend rows nor the frozen inputs.
                     prediction.update(object_ids=old_ids, masks=np.stack([published[obj] for obj in old_ids]),
+                                      _owns_stacked_masks=True,
                                       object_score_logits=[scores.get(obj) for obj in old_ids])
                     if started is not None:
                         prediction["stage_timings"]["postprocess_guard_exclusion"] += perf_counter() - started

@@ -1,9 +1,11 @@
 """Durable match observations and indexed per-unit reads; no model or UI imports."""
 
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
 import json
+from itertools import islice
 from math import isfinite
 from pathlib import Path
 import sqlite3
@@ -38,7 +40,8 @@ class HistoryStore:
         self.retry_seconds = retry_seconds
         self.saved_sequence = 0
         self.error = None
-        self._pending = []
+        self._pending = deque()
+        self._pending_frames = Counter()
         self._frames = {}
         self._active_frames = set()
         self._calibrations = {}
@@ -58,41 +61,37 @@ class HistoryStore:
             raise RuntimeError("History store is closed")
         self._pending.append(deepcopy(entry))
         self._calibrations.update({item["version"]: deepcopy(item) for item in calibrations})
-        self._active_frames = set(active_frame_keys)
-        self._capture_frames(entry, frame)
-        self.poll()
-
-    def _capture_frames(self, entry, frame):
-        capture = {key for key in _step_frame_keys(entry) | self._active_frames if key[1] == entry["sequence"]}
+        # A settling frame can become a completed step in this very update.
+        steps = _step_frame_keys(entry)
+        self._pending_frames.update(steps)
+        self._set_active_frames(set(active_frame_keys))
         if frame is not None:
-            for key in capture - self._frames.keys():
+            for key in steps | self._active_frames:
+                if key[1] != entry["sequence"] or key in self._frames:
+                    continue
                 image = frame.copy()
                 image.setflags(write=False)
                 self._frames[key] = image
-        self._prune_frames()
+        self.poll()
 
-    def _prune_frames(self):
-        needed = self._active_frames.copy()
-        for entry in self._pending:
-            needed.update(_step_frame_keys(entry))
-        self._frames = {key: image for key, image in self._frames.items() if key in needed}
+    def _set_active_frames(self, active):
+        for key in self._active_frames - active:
+            if key not in self._pending_frames:
+                self._frames.pop(key, None)
+        self._active_frames = active
 
     def release_active_frames(self):
-        self._active_frames.clear()
-        self._prune_frames()
+        self._set_active_frames(set())
 
     def capture_replay_frames(self):
         """Owner-thread capture; pixels are immutable copies of accepted inputs."""
-        needed = set()
-        for entry in self._pending:
-            needed.update(_step_frame_keys(entry))
-        return {key: image for key, image in self._frames.items() if key in needed}
+        return {key: self._frames[key] for key in self._pending_frames if key in self._frames}
 
     def _submit(self, count):
         self._batch_size = count
-        entries = self._pending[:count]
-        needed = set().union(*(_step_frame_keys(entry) for entry in entries))
-        frames = {key: image for key, image in self._frames.items() if key in needed}
+        entries = list(islice(self._pending, count))
+        frames = {key: self._frames[key] for entry in entries for key in _step_frame_keys(entry)
+                  if key in self._frames}
         self._future = self._executor.submit(self._write, entries, dict(self._calibrations), frames)
 
     def _complete(self, now):
@@ -102,10 +101,17 @@ class HistoryStore:
             self.error = f"{type(error).__name__}: {error}"
             self._next_retry = now + self.retry_seconds
         else:
-            self.saved_sequence = self._pending[self._batch_size - 1]["sequence"]
-            del self._pending[:self._batch_size]
+            # The writer has finished both the transaction and its replay images.
+            for _ in range(self._batch_size):
+                entry = self._pending.popleft()
+                for key in _step_frame_keys(entry):
+                    self._pending_frames[key] -= 1
+                    if not self._pending_frames[key]:
+                        del self._pending_frames[key]
+                        if key not in self._active_frames:
+                            self._frames.pop(key, None)
+            self.saved_sequence = entry["sequence"]
             self.error = None
-            self._prune_frames()
         self._future = None
 
     def poll(self, now=None):

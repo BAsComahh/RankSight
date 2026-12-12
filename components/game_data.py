@@ -1,9 +1,11 @@
 """Shared data for one match; model sessions and UI controls live elsewhere."""
 
+from bisect import bisect_right
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import cache
 from math import floor
+from operator import itemgetter
 from pathlib import Path
 
 import numpy as np
@@ -61,6 +63,7 @@ class GameData:
     motion_recorder: MotionRecorder | None = field(default=None, repr=False)
     _history_sequence: int = 0
     _history_latest_time: float = 0.0
+    _history_pruned: tuple | None = field(default=None, init=False, repr=False)
 
     def unit_profile(self, unit_id):
         unit = self.units.units[unit_id]
@@ -176,6 +179,7 @@ class GameData:
         })
         self._history_sequence = 0
         self._history_latest_time = 0.0
+        self._history_pruned = None
         self.global_history.clear()
         self.motion_recorder.reset()
 
@@ -194,12 +198,24 @@ class GameData:
             return
         self.history_store.poll()
         cutoff = floor((self._history_latest_time - 300.0) / 30.0) * 30.0
-        self.history[:] = [entry for entry in self.history
-                           if entry["timestamp_seconds"] >= cutoff
-                           or entry["sequence"] > self.history_store.saved_sequence]
-        self.global_history = {key: event for key, event in self.global_history.items()
-                               if event["status"] == "ongoing" or event["recorded_source"]["timestamp_seconds"] >= cutoff
-                               or event["updated_sequence"] > self.history_store.saved_sequence}
+        saved = self.history_store.saved_sequence
+        if self._history_pruned == (cutoff, saved):
+            return
+        # Only sequence is ordered. Late source timestamps can occur anywhere in a batch.
+        same_window = self._history_pruned is not None and self._history_pruned[0] == cutoff
+        sequence = itemgetter("sequence")
+        start = bisect_right(self.history, self._history_pruned[1], key=sequence) if same_window else 0
+        stop = bisect_right(self.history, saved, lo=start, key=sequence)
+        batch = self.history[start:stop]
+        self.history[start:stop] = [entry for entry in batch if entry["timestamp_seconds"] >= cutoff]
+        event_ids = ({key for entry in batch for key in entry.get("motion_event_ids", ())}
+                     if same_window else list(self.global_history))
+        for key in event_ids:
+            event = self.global_history.get(key)
+            if (event and event["status"] != "ongoing" and event["updated_sequence"] <= saved
+                    and event["recorded_source"]["timestamp_seconds"] < cutoff):
+                del self.global_history[key]
+        self._history_pruned = cutoff, saved
 
     def finish_motion(self, reason, source):
         if self.motion_recorder is not None:

@@ -174,7 +174,7 @@ class MatchBridge(QObject):
             self._publish_live_overlays(
                 state, selected=selected, target=target, queries=queries, synchronous=self.offline or returning_from_replay,
             )
-        # Hit tests use the shown observation, which can update independently of the video image.
+        # Workflow actions use the latest state even while the unit layer lags.
         self._shown = state
 
         active_badges = (
@@ -410,7 +410,8 @@ class MatchBridge(QObject):
                 self.refresh_view()
             return
         if shown.stage == "playback":
-            self.live.click(shown, x, y, positive)
+            visible = self._view["hasOverlay"] and self._view["anyOverlay"]
+            self.live.click(shown, x, y, positive, hit_units=self.renderer.hit_units if visible else None)
             self.refresh_view()
             return
         if shown.stage != "register" or shown.registration_locked:

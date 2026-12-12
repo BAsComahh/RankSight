@@ -56,18 +56,27 @@ class TrayScorer:
         iou = intersection / max(1, self.mask_area + visible_work_area - intersection)
         return coverage, intersection / visible_work_area, iou
 
-    def coarse_score(self, center, angle, method):
-        polygons = self.polygons(center, angle)
-        if polygons is None:
-            return -np.inf
-        _, _, _, visible_work_area = polygons
+    def coarse_scores(self, poses, method):
+        """Batch only the distance lookup, keeping pose order and per-row arithmetic."""
         points = self.points if method == "mask" else self.points[::4]
-        _, fill, iou = self.mask_scores(center, angle, points, visible_work_area)
-        if method == "mask" or not len(self.raw):
-            return fit_score(method, fill, iou, 0.0, 0.0)
-        distance = self.chamfer.distances(np.asarray([center]), angle)[0]
-        _, edge_support, corner_support = _edge_evidence(np.exp(-0.5 * (distance / self.tolerance) ** 2))
-        return fit_score(method, fill, iou, edge_support, corner_support)
+        scores, groups = [], {}
+        for index, (center, angle, _) in enumerate(poses):
+            scores.append(-np.inf)
+            polygons = self.polygons(center, angle)
+            if polygons is None:
+                continue
+            _, fill, iou = self.mask_scores(center, angle, points, polygons[3])
+            if method == "mask" or not len(self.raw):
+                scores[index] = fit_score(method, fill, iou, 0.0, 0.0)
+            else:
+                # The rounded beam key cannot determine half-pixel sample positions.
+                groups.setdefault(angle, []).append((index, center, fill, iou))
+        for angle, rows in groups.items():
+            distances = self.chamfer.distances(np.asarray([row[1] for row in rows]), angle)
+            for (index, _, fill, iou), distance in zip(rows, distances, strict=True):
+                _, edge, corner = _edge_evidence(np.exp(-0.5 * (distance / self.tolerance) ** 2))
+                scores[index] = fit_score(method, fill, iou, edge, corner)
+        return scores
 
     def polygons(self, center, angle):
         polygon = rectangle(center, angle, self.view["size"])

@@ -1,4 +1,5 @@
 """One-frame SAM search and missing-instance retrieval, without business-state writes."""
+from collections import OrderedDict
 import logging
 
 import cv2
@@ -107,13 +108,29 @@ def _axis_cutout(image):
     return rotated.crop(box), values[-1] / max(values[0], 1e-9) < 1.25
 
 
-def _aligned_cosines(extractor, references, candidates):
-    ref_axes = [_axis_cutout(image) for image in references]
+def _aligned_cosines(extractor, references, candidates, *, reference_cache=None, reference_keys=()):
     can_axes = [_axis_cutout(image) for image in candidates]
-    if any(axis is None for axis in (*ref_axes, *can_axes)):
+    if any(axis is None for axis in can_axes):
         # An unknown angle must not remove a runner-up or a Missing competitor.
         return None
-    ref_images, square_refs = zip(*ref_axes)
+    cached = None
+    if reference_cache is not None and reference_keys:
+        # Preserve order and encode()'s original batch boundaries, including its last short batch.
+        key = (reference_keys, id(extractor.model), str(extractor.device), repr(extractor.metadata()))
+        cached = reference_cache.get(key)
+    if cached is None:
+        ref_axes = [_axis_cutout(image) for image in references]
+        if any(axis is None for axis in ref_axes):
+            return None
+        ref_images, square_refs = zip(*ref_axes)
+        ref_vectors = extractor.encode(ref_images)
+        if reference_cache is not None and reference_keys:
+            reference_cache[key] = ref_vectors, square_refs
+            if len(reference_cache) > 64:
+                reference_cache.popitem(last=False)
+    else:
+        reference_cache.move_to_end(key)
+        ref_vectors, square_refs = cached
     variants, spans = [], []
     for image, square in can_axes:
         start = len(variants)
@@ -121,13 +138,14 @@ def _aligned_cosines(extractor, references, candidates):
         if square or any(square_refs):
             variants.extend((image.transpose(Image.Transpose.ROTATE_90), image.transpose(Image.Transpose.ROTATE_270)))
         spans.append((start, square))
-    dots = extractor.encode(ref_images) @ extractor.encode(variants).T
+    dots = ref_vectors @ extractor.encode(variants).T
     return np.clip([[row[start:start + (4 if square or square_ref else 2)].max() for start, square in spans]
                     for row, square_ref in zip(dots, square_refs)], -1, 1)
 
 
 def _align_inconclusive(extractor, ids, rows, reference_images, candidate_images, raw_references, raw_candidates,
-                        masks, similarity, margin, targets, areas=None, bounds=None, provenance=None):
+                        masks, similarity, margin, targets, areas=None, bounds=None, provenance=None, *,
+                        reference_cache=None, reference_keys=()):
     attempts = {row["unit_id"] for row in rows if row["unit_id"] in targets
                 and row["reason"] == "Low similarity or small margin"}
     if not attempts:
@@ -145,7 +163,8 @@ def _align_inconclusive(extractor, ids, rows, reference_images, candidate_images
         row.update(aligned_scores=[], aligned_candidate_ids=[], aligned_top_two_margin=None,
                    aligned_candidate_id=None, aligned_candidate_area_ratio=None, aligned_area_scale_rejected=False,
                    aligned_reason="2D alignment failed")
-    scores = _aligned_cosines(extractor, reference_images, [candidate_images[i] for i in eligible])
+    scores = _aligned_cosines(extractor, reference_images, [candidate_images[i] for i in eligible],
+                              reference_cache=reference_cache, reference_keys=reference_keys)
     if scores is None:
         for row in attempted_rows:
             row["aligned_reason"] = "Unable to estimate a required alignment axis"
@@ -180,11 +199,13 @@ class AutomaticRecoveryEngine:
         self.segmenter = Sam3Segmenter(device=device)
         self.extractor = DinoV2Extractor(device=device)
         self._references = {}
+        self._aligned_references = OrderedDict()
         self._images = {}
         self.load_error = None
 
     def reset_references(self):
         self._references.clear()
+        self._aligned_references.clear()
         self._images.clear()
 
     def load(self):
@@ -241,7 +262,8 @@ class AutomaticRecoveryEngine:
                 rows = _align_inconclusive(self.extractor, ids, rows, [available[uid][1] for uid in ids],
                                            candidate_images, raw_references, vectors, masks, similarity, margin,
                                            alignment_targets, reference_seed_areas, area_scale_bounds,
-                                           reference_seed_area_provenance)
+                                           reference_seed_area_provenance, reference_cache=self._aligned_references,
+                                           reference_keys=tuple(available[uid][0] for uid in ids))
             except Exception as error:
                 logging.getLogger(__name__).warning("2D recovery alignment failed: %s", error)
         if cancelled.is_set():

@@ -133,15 +133,16 @@ def _search_beam(seeds, scorer, method, rounds):
     def add(frontier, center, angle, provenance):
         key = (round(float(center[0]), 7), round(float(center[1]), 7),
                round(float(angle % period), 9) % round(period, 9))
-        if key not in scores:
-            poses[key] = center, angle, provenance
-            scores[key] = scorer.coarse_score(center, angle, method)
+        poses.setdefault(key, (center, angle, provenance))
         frontier[key] = None
 
     frontier = {}
     for center, angle, provenance in seeds:
         add(frontier, center, angle, provenance)
     for round_index in range(rounds + 1):
+        fresh = [key for key in frontier if key not in scores]
+        values = scorer.coarse_scores((poses[key] for key in fresh), method)
+        scores.update(zip(fresh, values, strict=True))
         ranked = sorted(frontier, key=scores.__getitem__, reverse=True)[:3]
         selected = [key for key in ranked if np.isfinite(scores[key])]
         if round_index == rounds or not selected:
