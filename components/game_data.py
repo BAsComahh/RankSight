@@ -245,7 +245,11 @@ class GameData:
         masks = dict(zip(prediction["object_ids"], prediction["masks"]))
         if object_id not in masks or not masks[object_id].any():
             raise ValueError("Confirmed recovery has no current mask")
-        manual_required = state.manual_recovery_required
+        # A main observation can also update other IDs. Frames and position
+        # records are replaced, so retain their references without copying pixels.
+        old_current = vars(self.current).copy()
+        old_tracking = {uid: (record, vars(record).copy()) for uid, record in self.tracking.items()}
+        old_fronts = self.rules.fronts.copy()
         state.status, state.visibility, state.disappeared_time = "tracking", True, None
         state.recovery_update_error = None
         state.manual_recovery_required = False
@@ -253,13 +257,21 @@ class GameData:
         state.recovery_phase = state.recovery_note = None
         state.frame_index = -1  # Same-frame/EOF recovery must refresh this ID too.
         self.rules.fronts.pop(object_id, None)
+        state.last_accepted_position = None
         try:
-            self.accept_observation(prediction, frame, metadata, disappearance_seconds=disappearance_seconds)
+            if not self.accept_observation(prediction, frame, metadata, disappearance_seconds=disappearance_seconds):
+                raise ValueError("Recovery observation is older than accepted tracking")
             self.current.overlay_epoch += 1
             self.record_history(kind=f"{method}_recovery", source=source,
                                 recovery={"unit_id": unit_id, "object_id": object_id, "method": method})
         except Exception:
-            state.manual_recovery_required = manual_required
+            vars(self.current).update(old_current)
+            self.tracking.clear()
+            for uid, (record, fields) in old_tracking.items():
+                vars(record).update(fields)
+                self.tracking[uid] = record
+            self.rules.fronts.clear()
+            self.rules.fronts.update(old_fronts)
             raise
 
     def fail_recovery(self, object_id, source, *, method="manual", error=None):
@@ -340,9 +352,10 @@ class GameData:
         if self.history and {key: value for key, value in self.history[-1].items()
                             if key not in ("sequence", "motion_events", "motion_event_ids")} == entry:
             return False
-        self._history_sequence += 1
-        entry["sequence"] = self._history_sequence
-        if self.motion_recorder is not None:
+        entry["sequence"] = self._history_sequence + 1
+        # Only recovery needs a draft recorder. Do not clone it on every frame.
+        recorder = deepcopy(self.motion_recorder) if recovery is not None else self.motion_recorder
+        if recorder is not None:
             # Direct tray results carry their own mask and frame. Otherwise
             # the newest masks may be newer than the current geometry.
             mask_metadata = metadata if observation is not None else current.prediction_metadata
@@ -361,16 +374,22 @@ class GameData:
                     return replay_frame_score(masks[obj], tray["corners_image"], frame.shape[:2])
                 return None
 
-            events = self.motion_recorder.observe(entry, source_to_plane=self.board.source_to_plane,
-                                                  frame_score=frame_score)
+            events = recorder.observe(entry, source_to_plane=self.board.source_to_plane, frame_score=frame_score)
             entry["motion_events"] = events
             entry["motion_event_ids"] = [event["event_id"] for event in events]
-            self.global_history.update({event["event_id"]: event for event in events})
-        self.history.append(entry)
+        updates = {event["event_id"]: event for event in entry.get("motion_events", ())}
         if self.history_store is not None:
+            latest = max(self._history_latest_time, entry["timestamp_seconds"])
             self.history_store.append(entry, self._calibration_records(), frame=frame,
-                                      active_frame_keys=self.motion_recorder.active_frame_keys())
-            self._history_latest_time = max(self._history_latest_time, entry["timestamp_seconds"])
+                                      active_frame_keys=recorder.active_frame_keys() if recorder is not None else ())
+            self._history_latest_time = latest
+        self.motion_recorder = recorder
+        self._history_sequence = entry["sequence"]
+        self.global_history.update(updates)
+        self.history.append(entry)
+        # The session polls recovery writes on its next tick. A writer error
+        # after enqueue must not turn a committed recovery into a failed one.
+        if self.history_store is not None and recovery is None:
             self.poll_history()
         return True
 

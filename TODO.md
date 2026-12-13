@@ -243,7 +243,9 @@
 
 - 启动参数精简（2026-11-11）：Qt／OpenCV 共用选项转换，移除 `--calibration`／`--board-size-in`／`--tray-search`，正式入口固定 adaptive；`--model` 改为 `--segmentor`，原应用 model_id 接口不变。桌面标定／尺寸由界面确认；无窗口／底层实验接口保留。随后按用户批准取消默认追踪限速、删除 CLI／共享运行层 stride；显式 `--inference-fps` 仍可限速，恢复／标定调度及 OpenCV 状态显示兼容无上限，快照／注册记录以空值表示。自定义 tracker checkpoint 保留。CPU受控调度检查确认无上限／2 Hz、最新帧选择及忙碌／重复／已消费／关闭保护；未运行真实模型／GPU或整段长跑，证据在 outputs/refactor_checks/tracking_schedule_20261111/checks.json。
 
-- [ ] I16 **Live 主交互已实现／受控主路径已检查（2026-11-11）**：Qt 已接入 默认 Select、mask／托盘点选、固定半环 Distance／LOS／Move、跟踪双框／引线、只读 Damage／Speed／条件 Estimated 与底部结果抽屉。真实调用已有 geometry，显示观测时间、不可用原因与采样限制；Move 只预览候选，不改比赛状态。后续统一采用截图中的竖排信息卡／右半环，边缘整体限位或缩放；Distance 改为连线上读数，无结果抽屉，LOS／Move 保留抽屉；最新局部 CPU 离屏检查覆盖双尺寸六位置的统一布局／控件边界和线中点投影／过期隐藏，证据在 outputs/refactor_checks/qt_live_menu_revision_20261111/checks.json。当前新增右侧 A／B mask／facing 关注列表，正常受监测连续追踪不再因非 manual 来源持续告警，移除卡片／视频名的重复标签；Terra 状态组合／双尺寸加载／原ID点选已检查，双栏溢出修复后260／300px局部复查通过；右栏状态覆盖与溢出修复证据为 `outputs/refactor_checks/qt_uncertainty_adaptive_terra_20261111/panel_fix.json`；完整 Live 侧栏显隐与动态布局仍待检查。工具期间 tick／追踪／历史继续，Reset／清除作废查询；Terra 已集中检查实际 QML 点选／双尺寸、真实距离／有正面 LOS／Move 候选、固定菜单／选框更新、过期叠加、工具／Reset 清理与源推进。左缘遮挡已修正并由主实现定向复查。持续 tracker 输出／历史、所有 Estimated 组合、真实模型／GPU 及原生交互未完整覆盖，证据在 `outputs/refactor_checks/qt_live_terra_20261111`（含 `edge_fix.json`）。恢复／B08／Replay、资料／地形已接入，见 I17。观众窗口及 What-if 见 I13／W01–W04。
+- [ ] I16 **Live 主交互已实现／受控主路径已检查（2026-11-11）**：Qt 已接入 默认 Select、mask／托盘点选、固定半环 Distance／LOS／Move、跟踪双框／引线、只读 Damage／Speed／条件 Estimated 与底部结果抽屉。真实调用已有 geometry，显示观测时间、不可用原因与采样限制；Move 只预览候选，不改比赛状态。后续统一采用截图中的竖排信息卡／右半环，边缘整体限位或缩放；Distance 改为连线上读数；当时 LOS／Move 保留抽屉。该轮局部 CPU 离屏检查覆盖双尺寸六位置的统一布局／控件边界和线中点投影／过期隐藏，证据在 outputs/refactor_checks/qt_live_menu_revision_20261111/checks.json。当前新增右侧 A／B mask／facing 关注列表，正常受监测连续追踪不再因非 manual 来源持续告警，移除卡片／视频名的重复标签；Terra 状态组合／双尺寸加载／原ID点选已检查，双栏溢出修复后260／300px局部复查通过；右栏状态覆盖与溢出修复证据为 `outputs/refactor_checks/qt_uncertainty_adaptive_terra_20261111/panel_fix.json`；完整 Live 侧栏显隐与动态布局仍待检查。工具期间 tick／追踪／历史继续，Reset／清除作废查询；Terra 已集中检查实际 QML 点选／双尺寸、真实距离／有正面 LOS／Move 候选、固定菜单／选框更新、过期叠加、工具／Reset 清理与源推进。左缘遮挡已修正并由主实现定向复查。持续 tracker 输出／历史、所有 Estimated 组合、真实模型／GPU 及原生交互未完整覆盖，证据在 `outputs/refactor_checks/qt_live_terra_20261111`（含 `edge_fix.json`）。恢复／B08／Replay、资料／地形已接入，见 I17。观众窗口及 What-if 见 I13／W01–W04。
+
+  - 2026-12-13 Live Distance 和 LOS 共用 40 px 底栏，悬停预览摘要与警告，通过 Details 滚动查看完整明细。同一查询等待刷新时，弹窗保留上次结果、观测时间和滚动位置。LOS 隐藏信息卡和引线。Move 继续使用抽屉。Live Units 改为紧凑 A／B 双列，Removed 合并到两列下方。
 
 ## 8. 距离、移动范围与基础 LOS
 
@@ -256,6 +258,8 @@
 - [x] G05 移动结果保留终点角点、方向和路径证据，标作离散估计；不以样本凸包宣称完整可达域，也不以未采到宣称不可达。
   - 2026-12-07 已确认首版 Move 采用大量离散候选采样，展示通过规则检查的落点与姿态。采样密度及查询耗时随 G13 实测。
 - [x] G06 LOS 已有前方弧、正面边至目标底座的有限采样、Height／Hill／地形例外，以及 clear／blocked／uncertain 输出；未找到清晰线时保留 uncertain。
+  - 2026-12-12 Live 已接入方案 B 的四箭头临时正面与一对多敌军 LOS。显示绿框及可见证据线、红色遮挡框、灰色缺 Height 框；用临界区间回退判定完整遮挡。场景不完整时，候选可见目标按 Q02 标为不确定并隐藏证据线。Charge 延后，Offline 仅支持 Distance。一对一 CLI 继续走原采样查询。
+  - 2026-12-13 Live LOS、Distance 与 Move 已接入遮挡态保留托盘。当前无可用托盘且无法保留的单位仍触发场景不完整保护。Live Move 的正面输入及最简采样重设计留在 Stage 2。
 - [ ] G07 **部分实现**：LOS 已检查双方 Height 和有效 Height（Q01）；场景完整性仍需统一，见 Q02。
 - [ ] G08 **部分实现**：规则结果尚未统一保留场景警告、托盘来源与待确认状态、标定来源和规则版本；距离结果会丢掉输入警告，见 Q03。
 - [ ] G09 **部分实现**：Individual 的命令前免费转向未实现，移动返回 unavailable；Fly 中间 pivot 终点使用保守约束，可能漏掉合法路径。其他特殊规则只警告，尚无完整支持。
@@ -369,6 +373,7 @@ P1：影响规则可信度，建议优先处理。P2：影响数据表达、交�
 位置：[应用查询](application/geometry.py)、[共享查询](components/game_rules/queries.py)、[CLI](tools/query_rules.py)。
 
 - [x] Q02 已由共享 LOS 查询读取 `geometry_complete`。应用规则场景用明确标志记录已注册单位是否缺有效托盘。第三章复核用同一场景对照，应用入口与独立 CLI 在完整场景均返回 clear，缺几何时均返回 uncertain。不依赖英文提示字样。
+  - Live 一对多 LOS 按同一标志处理候选可见结果，仍显示已证实的遮挡、弧外及缺 Height 状态。
 
 ### Q03 · P2 · 托盘待确认信息和部分查询警告在传递中丢失
 

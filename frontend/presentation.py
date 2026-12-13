@@ -1,5 +1,7 @@
 """Window-local selection; never owns tracking or Missing state."""
 
+from components.registration.rule_state import retained_tray
+
 
 def unit_removed(state, unit_id):
     unit = state.units.units.get(unit_id)
@@ -25,9 +27,10 @@ def live_units(state):
             unit = state.units.units[unit_id]
             catalog = state.units.types[unit["type_id"]]
             side = catalog.get("list_id", "A")
-            name = catalog.get("classification") or catalog.get("unit_name") or catalog.get("name") or unit["type_id"]
+            name = catalog.get("unit_name") or catalog.get("name") or catalog.get("classification") or unit["type_id"]
+            classification = catalog.get("classification") or catalog.get("formation") or ""
             row = dict(unitId=unit_id, name=name, side=side, severity="normal", statusText="Tracking",
-                       details="", canRecover=False)
+                       details=classification if classification != name else "", canRecover=False)
             if unit_removed(state, unit_id):
                 removed.append({**row, "severity": "removed", "statusText": "Removed"})
                 continue
@@ -43,14 +46,18 @@ def live_units(state):
                     label = "Missing · Automatic search"
                 else:
                     label = "Missing · Recover" if recoverable else "Missing"
+                details = " · ".join(filter(None, (row["details"], tracking.recovery_note or issues.get("mask", ""))))
                 row.update(severity="danger", statusText=label, canRecover=recoverable,
-                           details=tracking.recovery_note or issues.get("mask", ""))
+                           details=details)
             else:
                 attention = []
                 if obj in prediction.get("unavailable_ids", ()):
                     attention.append("Mask missing")
                 if obj not in prediction.get("trays", {}):
-                    attention.append("Tray missing")
+                    held = (retained_tray(prediction, state.tracking, obj, unit_id, state.board.calibration_version,
+                                          image_to_plane=state.board.image_to_plane)
+                            if state.mode == "live" and not attention else None)
+                    attention.append("Occluded" if held is not None else "Tray missing")
                 if attention:
                     row.update(severity="warning", statusText=" · ".join(attention))
             rows[side].append(row)

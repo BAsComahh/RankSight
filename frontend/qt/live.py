@@ -1,11 +1,15 @@
 """Live window selection and query presentation, derived from application snapshots."""
+from types import MappingProxyType
+
 import cv2
 import numpy as np
 
 from .profile_form import combat_stats
 
+from application.geometry import resolve_facing_edge
 from frontend.presentation import unit_removed
 from components.homography import transform_points
+from components.registration.rule_state import edge_headings, effective_tray, inverse_projection
 
 
 MOVE_ORDERS = (
@@ -15,11 +19,40 @@ MOVE_ORDERS = (
 )
 
 
+def _tray(state, obj, unit_id):
+    tray, _ = effective_tray(state.current.prediction, state.tracking, obj, unit_id,
+                             state.board.calibration_version,
+                             allow_retained=(state.stage == "playback" and state.mode == "live"
+                                             and state.board.image_to_plane is not None),
+                             image_to_plane=state.board.image_to_plane)
+    return tray
+
+
+def _place_facing_arrow(point, placed, margin, viewport):
+    """Spread clamped controls when two tray edges point off the same board corner."""
+    point = np.clip(point, margin, viewport - margin)
+    if all(np.max(np.abs(point - other)) >= 39 for other in placed):
+        return point
+    xs, ys = [point[0]], [point[1]]
+    for x, y in placed:
+        xs.extend((x - 40, x + 40))
+        ys.extend((y - 40, y + 40))
+    candidates = (np.array((x, y)) for x in xs for y in ys
+                  if margin[0] <= x <= viewport[0] - margin[0] and margin[1] <= y <= viewport[1] - margin[1])
+    return min((candidate for candidate in candidates
+                if all(np.max(np.abs(candidate - other)) >= 39 for other in placed)),
+               key=lambda candidate: np.linalg.norm(candidate - point), default=point)
+
+
 class LiveSelection:
     def __init__(self, match):
         self.match = match
         self.unit_id = self.target_id = None
         self.tool, self.order = "select", "advance"
+        self.facing = None
+        self._picker_epoch = 0
+        self._arrow_tokens = {}
+        self._pressed_token = None
         self.anchor = (0.5, 0.5)
         self.card_anchor = (0.35, 0.5)
         self.note = ""
@@ -30,8 +63,11 @@ class LiveSelection:
         self.badge_boxes = []
 
     def set_viewport_size(self, width, height):
-        if width > 0 and height > 0 and np.isfinite(width) and np.isfinite(height):
-            self.viewport_size = (float(width), float(height))
+        size = (float(width), float(height))
+        if not (width > 0 and height > 0 and np.isfinite(width) and np.isfinite(height)) or size == self.viewport_size:
+            return False
+        self.viewport_size = size
+        return True
 
     def set_badges(self, badges):
         """Cache active normalized unit/terrain label pills so card placement avoids covering them."""
@@ -58,7 +94,14 @@ class LiveSelection:
         self.unit_id = self.target_id = None
         self.tool, self.note = "select", ""
         self.card_anchor = (0.35, 0.5)
+        self._clear_facing()
         self.match.geometry.clear()
+
+    def _clear_facing(self):
+        self.facing = None
+        self._picker_epoch += 1
+        self._pressed_token = None
+        self._arrow_tokens.clear()
 
     def set_card_anchor(self, x, y):
         self.card_anchor = (float(np.clip(x, 0.02, 0.98)), float(np.clip(y, 0.02, 0.98)))
@@ -68,12 +111,11 @@ class LiveSelection:
         prediction = state.current.prediction or {}
         height, width = state.current.frame.shape[:2]
         excluded = set(prediction.get("unavailable_ids", ())) | set(prediction.get("inactive_ids", ()))
-        trays = prediction.get("trays", {})
         boxes = {}
         for obj, mask in zip(prediction.get("object_ids", ()), prediction.get("masks", ())):
             if obj in excluded:
                 continue
-            tray = trays.get(obj)
+            tray = _tray(state, obj, state.units.bindings.get(obj))
             if tray is not None:
                 pts = np.asarray(tray["corners_image"], dtype=float)
                 boxes[obj] = (pts[:, 0].min() / width, pts[:, 1].min() / height,
@@ -213,12 +255,21 @@ class LiveSelection:
             self._generation = state.source_ref.generation
         if self.unit_id is not None and (self.unit_id not in state.units.units or unit_removed(state, self.unit_id)):
             self.clear()
+        if self.tool == "los":
+            unavailable = self.unavailable(state, self.unit_id)
+            if unavailable and (self.facing is not None or self._arrow_tokens):
+                self._clear_facing()
+                self.match.geometry.clear()
+            if self.facing is None:
+                self.note = unavailable
         if self.target_id is not None and (self.target_id not in state.units.units or unit_removed(state, self.target_id)):
             self.target_id = None
             self.note = ""
             self.match.geometry.clear()
         elif (self.tool == "distance" and self.target_id is not None and self.note
               and not self.unavailable(state, self.unit_id) and not self.unavailable(state, self.target_id)):
+            self.request(state)
+        elif self.tool == "move" and self.note and not self.unavailable(state, self.unit_id):
             self.request(state)
 
     @staticmethod
@@ -232,18 +283,34 @@ class LiveSelection:
         if not (0 <= x < width and 0 <= y < height):
             return None
         ix, iy = int(x), int(y)
+
+        def on_tray(tray):
+            return cv2.pointPolygonTest(np.asarray(tray["corners_image"], np.float32),
+                                        (float(x), float(y)), False) >= 0
+
+        def current_id(obj, unit_id):
+            if (state.units.bindings.get(obj) == unit_id and unit_id in state.units.units
+                    and not unit_removed(state, unit_id)):
+                return unit_id
+            return None
+
+        # Retained rectangles are a fallback behind every current mask and tray.
+        retained = []
         for obj, mask in reversed(list(zip(prediction.get("object_ids", ()), prediction.get("masks", ())))):
             unit_id = bindings.get(obj)
             if unit_id is None:
                 continue
             tray = prediction.get("trays", {}).get(obj)
             on_mask = iy < mask.shape[0] and ix < mask.shape[1] and mask[iy, ix]
-            if on_mask or (tray is not None and cv2.pointPolygonTest(
-                    np.asarray(tray["corners_image"], np.float32), (float(x), float(y)), False) >= 0):
-                if (state.units.bindings.get(obj) == unit_id and unit_id in state.units.units
-                        and not unit_removed(state, unit_id)):
-                    return unit_id
-                return None
+            if on_mask or (tray is not None and not tray.get("retained") and on_tray(tray)):
+                return current_id(obj, unit_id)
+            if (tray is None and hit_units is None) or (tray is not None and tray.get("retained")):
+                retained.append((obj, unit_id, tray))
+        for obj, unit_id, tray in retained:
+            if tray is None:
+                tray = _tray(state, obj, unit_id)
+            if tray is not None and tray.get("retained") and on_tray(tray):
+                return current_id(obj, unit_id)
         return None
 
     def unavailable(self, state, unit_id):
@@ -257,7 +324,11 @@ class LiveSelection:
         if (obj in prediction.get("unavailable_ids", ()) or obj in prediction.get("inactive_ids", ()) or
                 tracking is not None and (not tracking.active or tracking.status == "failed")):
             return "This unit has no accepted tracking position."
-        if obj not in prediction.get("trays", {}):
+        try:
+            inverse_projection(state.board.image_to_plane)
+        except ValueError as error:
+            return str(error)
+        if _tray(state, obj, unit_id) is None:
             return "No accepted tray geometry is available for this unit."
         return ""
 
@@ -271,32 +342,35 @@ class LiveSelection:
         if unit_id is None:
             self.clear()
             return
-        if self.tool in ("distance", "los"):
+        if self.tool == "distance":
             self.target_id = unit_id if unit_id != self.unit_id else None
             self.request(state)
             return
-        self.unit_id, self.target_id = unit_id, None
-        self.tool, self.note = "select", ""
         height, width = state.current.frame.shape[:2]
-        self.anchor = (x / width, y / height)
+        self._select(unit_id, state, (x / width, y / height))
+
+    def _select(self, unit_id, state, anchor):
+        if self.tool == "los" and self.unit_id == unit_id:
+            return
+        if self.tool != "los":
+            self.tool = "select"
+        self.unit_id, self.target_id = unit_id, None
+        self.anchor = anchor
         self.card_anchor = self._place_card(state, self.object_id(state, unit_id), self.anchor)
-        self.match.geometry.clear()
+        self._clear_facing()
+        self.request(state)
 
     def inspect(self, unit_id, state):
         if state.stage != "playback" or unit_id not in state.units.units or unit_removed(state, unit_id):
             return
-        self.unit_id, self.target_id = unit_id, None
-        self.tool, self.note = "select", ""
-        obj = self.object_id(state, unit_id)
-        center = self.center(state, obj)
-        self.anchor = tuple(center) if center is not None else (0.5, 0.5)
-        self.card_anchor = self._place_card(state, obj, self.anchor)
-        self.match.geometry.clear()
+        center = self.center(state, self.object_id(state, unit_id))
+        self._select(unit_id, state, tuple(center) if center is not None else (0.5, 0.5))
 
     def set_tool(self, tool, state):
         if state.stage != "playback" or tool not in ("distance", "los", "move"):
             return
         self.tool, self.target_id = tool, None
+        self._clear_facing()
         self.request(state)
 
     def set_order(self, order, state):
@@ -309,7 +383,10 @@ class LiveSelection:
         if self.note or self.tool == "select":
             self.match.geometry.clear()
             return
-        if self.tool in ("distance", "los"):
+        if self.tool == "los" and self.facing is None:
+            self.match.geometry.clear()
+            return
+        if self.tool == "distance":
             if self.target_id is None:
                 self.match.geometry.clear()
                 return
@@ -317,25 +394,102 @@ class LiveSelection:
             if self.note:
                 self.match.geometry.clear()
                 return
-        ids = [self.unit_id] + ([self.target_id] if self.tool in ("distance", "los") else [])
+        ids = [self.unit_id] + ([self.target_id] if self.tool == "distance" else [])
+        kwargs = {"facing": self.facing} if self.tool == "los" else {}
         receipt = self.match.geometry.query(self.order if self.tool == "move" else self.tool,
-                                            ids, state.observation_ref, state.current.view_revision)
+                                            ids, state.observation_ref, state.current.view_revision, **kwargs)
         self.note = receipt.reason if receipt.status == "rejected" else ""
 
     def done(self):
         self.tool, self.target_id, self.note = "select", None, ""
+        self._clear_facing()
         self.match.geometry.clear()
 
     def escape(self):
         self.done() if self.tool != "select" else self.clear()
 
+    def hold_facing_token(self, token):
+        if token in self._arrow_tokens:
+            self._pressed_token = token
+
+    def release_facing_token(self, token):
+        if self._pressed_token == token:
+            self._pressed_token = None
+
+    def set_facing(self, token, state):
+        self.release_facing_token(token)
+        if state.stage != "playback" or self.tool != "los" or self.unavailable(state, self.unit_id):
+            return False
+        entry = self._arrow_tokens.get(token)
+        if entry is None or entry[0] != (state.source_ref.generation, self.unit_id, self._picker_epoch):
+            return False
+        self.facing = dict(entry[2])
+        self.request(state)
+        return True
+
+    def _facing_arrows(self, state, obj):
+        tray = _tray(state, obj, self.unit_id)
+        if tray is None:
+            return []
+        image = np.asarray(tray["corners_image"], dtype=float)
+        matrix = state.board.source_to_plane
+        source = tray.get("corners_source")
+        try:
+            inverse = inverse_projection(matrix) if matrix is not None else None
+            metric = (transform_points(source, matrix) if source is not None and matrix is not None
+                      else np.asarray(tray["corners_plane"], dtype=float))
+            selected = resolve_facing_edge(metric, self.facing, matrix) if self.facing is not None else None
+        except ValueError:
+            return []
+        headings = edge_headings(metric)
+        size = np.asarray(state.current.frame.shape[1::-1])
+        viewport = np.asarray(self.viewport_size if self.viewport_size is not None else size)
+        margin = np.minimum(viewport / 2, np.maximum(viewport * 0.03, 21))
+        offset = max(28, 28 / min(viewport / size))
+        center = image.mean(axis=0)
+        metric_center = metric.mean(axis=0)
+        generation, revision = state.source_ref.generation, state.current.geometry_revision
+        key = (generation, self.unit_id, self._picker_epoch)
+        revisions = sorted({revision, *(rev for scope, rev, _ in self._arrow_tokens.values() if scope == key)})[-3:]
+        self._arrow_tokens = {token: entry for token, entry in self._arrow_tokens.items()
+                              if entry[0] == key and (entry[1] in revisions or token == self._pressed_token)}
+        arrows, placed = [], []
+        for edge in range(4):
+            next_edge = (edge + 1) % 4
+            midpoint = (image[edge] + image[next_edge]) / 2
+            tangent = image[next_edge] - image[edge]
+            normal = np.array([tangent[1], -tangent[0]]) / np.linalg.norm(tangent)
+            if normal @ (midpoint - center) < 0:
+                normal = -normal
+            position = _place_facing_arrow((midpoint + normal * offset) * viewport / size, placed, margin, viewport)
+            placed.append(position)
+            x, y = position / viewport
+            token = f"{generation}:{self.unit_id}:{self._picker_epoch}:{revision}:{edge}"
+            if token not in self._arrow_tokens:
+                ray = None
+                if inverse is not None:
+                    front = (metric[edge] + metric[next_edge]) / 2
+                    try:
+                        ray = transform_points([metric_center, front], inverse)
+                    except ValueError:
+                        return []
+                elif source is not None:
+                    corners = np.asarray(source, dtype=float)
+                    ray = [corners.mean(axis=0), (corners[edge] + corners[next_edge]) / 2]
+                facing = MappingProxyType(dict(source_ray=tuple(map(tuple, ray)) if ray is not None else None,
+                                               angle_deg=float(headings[edge])))
+                self._arrow_tokens[token] = (key, revision, facing)
+            arrows.append(dict(edge=edge, token=token, x=float(x), y=float(y), selected=edge == selected,
+                               angleDeg=float(np.degrees(np.arctan2(normal[1], normal[0])))))
+        return arrows
+
     def center(self, state, obj):
-        key = (state.source_ref.generation, state.current.view_revision, obj)
+        key = (state.source_ref.generation, state.current.view_revision, state.mode, obj)
         if key != self._center_key:
             self._center_key, self._center = key, None
             prediction = state.current.prediction or {}
             if obj not in (*prediction.get("unavailable_ids", ()), *prediction.get("inactive_ids", ())):
-                tray = prediction.get("trays", {}).get(obj)
+                tray = _tray(state, obj, state.units.bindings.get(obj))
                 if tray is not None:
                     self._center = np.asarray(tray["corners_image"]).mean(axis=0)
                 else:
@@ -351,12 +505,17 @@ class LiveSelection:
 
     def query_view(self, state):
         title = {"distance": "Distance", "los": "Line of sight", "move": "Movement preview"}.get(self.tool, "")
-        reason = self.note or ("Click a second unit." if self.tool in ("distance", "los") and self.target_id is None
-                               else "Waiting for the current observation…")
+        reason = self.note or "Waiting for the current observation…"
+        if not self.note and self.tool == "distance" and self.target_id is None:
+            reason = "Click a second unit."
+        if not self.note and self.tool == "los" and self.facing is None:
+            reason = ("Click one of the 4 direction arrows around the unit to choose its facing." if self.unit_id
+                      else "Click a unit to choose an observer.")
         result = self.match.geometry.result
         request = self.match.geometry.result_request
         current = result is not None and (request is None or self.match.geometry.result_current(state))
-        view = dict(title=title, status="waiting", metric="", reason=reason, warnings=[], observed="—",
+        view = dict(title=title, status="unavailable" if self.tool in ("los", "distance") and self.note else "waiting",
+                    metric="", reason=reason, warnings=[], observed="—", retained=False,
                     showDistance=False, labelX=0.5, labelY=0.5)
         if not current:
             return view
@@ -364,16 +523,53 @@ class LiveSelection:
                     warnings=list(result.get("warnings", ())))
         if "distance_in" in result:
             view["metric"] = f"{result['distance_in']:.2f} in · {result['distance_mm']:.1f} mm"
+            view["retained"] = bool(result.get("retained_units"))
             if self.tool == "distance" and request is not None:
-                points = transform_points([result["point_a_mm"], result["point_b_mm"]],
-                                          np.linalg.inv(request["image_to_plane"]))
-                center = points.mean(axis=0) / np.asarray(state.current.frame.shape[1::-1])
-                view.update(showDistance=True, labelX=float(center[0]), labelY=float(center[1]))
+                try:
+                    points = transform_points([result["point_a_mm"], result["point_b_mm"]],
+                                              inverse_projection(request["image_to_plane"]))
+                except ValueError:
+                    view.update(status="unavailable", metric="", reason="Calibration projection is unusable.")
+                else:
+                    center = points.mean(axis=0) / np.asarray(state.current.frame.shape[1::-1])
+                    view.update(showDistance=True, labelX=float(center[0]), labelY=float(center[1]))
         elif self.tool == "move" and result.get("status") != "unavailable":
             view["metric"] = f"{len(result.get('poses', ()))} sampled poses"
+        elif result.get("mode") == "los_many" and result["status"] == "ok":
+            self._summarize_los(view, result)
         if request is not None:
             view["observed"] = f"{request['metadata']['timestamp_seconds']:.2f}s"
         return view
+
+    @staticmethod
+    def _summarize_los(view, result):
+        targets = result["targets"]
+        clear = sorted((row for row in targets if row["status"] == "clear"), key=lambda row: row["distance_in"])
+        blocked = [row for row in targets if row["status"] == "blocked"]
+        no_height = [row["unit_id"] for row in targets if row["status"] == "no_height"]
+        uncertain = [row["unit_id"] for row in targets if row["status"] == "uncertain"]
+        outside = [row["unit_id"] for row in targets if row["status"] == "out_of_arc"]
+        ignored_units = [unit["unit_id"] for unit in result["ignored_no_height_units"]]
+        ignored_terrain = result["ignored_no_height_terrain"]
+        metrics = [f"{len(clear)} visible", f"{len(blocked)} blocked"]
+        details = []
+        if clear:
+            details.append("Visible — " + ", ".join(f"{row['unit_id']} ({row['distance_in']:.2f} in)" for row in clear))
+        if blocked:
+            details.append("Blocked — " + ", ".join(f"{row['unit_id']} ({', '.join(row['blocked_by'])})" for row in blocked))
+        if no_height:
+            metrics.append(f"{len(no_height)} no Ht")
+            details.append("Enemy Height unknown — " + ", ".join(no_height))
+        if uncertain:
+            metrics.append(f"{len(uncertain)} uncertain")
+            details.append("Uncertain — " + ", ".join(uncertain))
+        if outside:
+            details.append("Outside the front arc — " + ", ".join(outside))
+        if ignored_units or ignored_terrain:
+            details.append("Ignored for missing Height — " + ", ".join([*ignored_units, *ignored_terrain]))
+        if result["observer_retained"] or any(row["retained"] for row in targets):
+            metrics.append("occluded")
+        view.update(metric=" · ".join(metrics), reason="\n".join(details) or result["reason"])
 
     def data(self, state):
         obj = self.object_id(state, self.unit_id)
@@ -395,12 +591,23 @@ class LiveSelection:
         center = self.center(state, obj) if obj is not None else None
         unavailable = self.unavailable(state, self.unit_id) if self.unit_id else "Select a unit on the board."
         side = catalog.get("list_id", "A") if unit else ""
+        query = self.query_view(state)
         if self.tool == "distance":
             caption = (f"Distance · {self.unit_id} → {self.target_id}" if self.target_id
                        else f"Distance · {self.unit_id} · Click a second unit · Esc cancels")
+            if query["retained"]:
+                caption += " · occluded"
         elif self.tool == "los":
-            caption = (f"LOS · {self.unit_id} → {self.target_id}" if self.target_id
-                       else f"LOS · {self.unit_id} · Click target unit · Esc cancels")
+            heading = f"LOS · {self.unit_id}" if self.unit_id else "LOS"
+            if query["status"] == "ok":
+                detail = query["metric"]
+            elif query["status"] != "waiting" or self.facing is not None:
+                detail = query["reason"]
+            elif self.unit_id:
+                detail = "Click a direction arrow · Esc cancels"
+            else:
+                detail = "Click a unit to choose an observer · Esc cancels"
+            caption = f"{heading} · {' '.join(detail.splitlines())}"
         elif self.tool == "move":
             caption = f"Move · {self.unit_id} · {dict(MOVE_ORDERS).get(self.order, self.order)} · Esc cancels"
         elif self.unit_id:
@@ -411,9 +618,10 @@ class LiveSelection:
                     side=side, name=name, classification=classification, pointsText=points_text,
                     statusTags=status_tags, stats=stats, rulesSummary=rules_summary,
                     tool=self.tool, order=self.order,
+                    facingArrows=self._facing_arrows(state, obj) if self.tool == "los" and not unavailable else [],
                     anchorX=self.anchor[0], anchorY=self.anchor[1],
                     cardX=self.card_anchor[0], cardY=self.card_anchor[1],
                     centerX=center[0] if center else 0,
                     centerY=center[1] if center else 0, hasPosition=center is not None,
                     canQuery=unit is not None and not unavailable, queryBlock=unavailable,
-                    query=self.query_view(state), caption=caption)
+                    query=query, caption=caption)

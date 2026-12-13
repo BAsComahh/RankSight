@@ -57,22 +57,27 @@ class HistoryStore:
         return len(self._pending)
 
     def append(self, entry, calibrations, *, frame=None, active_frame_keys=()):
+        """Prepare all owned copies before enqueue. The owner polls the writer."""
         if self._closed:
             raise RuntimeError("History store is closed")
-        self._pending.append(deepcopy(entry))
-        self._calibrations.update({item["version"]: deepcopy(item) for item in calibrations})
+        pending = deepcopy(entry)
+        versions = {item["version"]: deepcopy(item) for item in calibrations}
         # A settling frame can become a completed step in this very update.
         steps = _step_frame_keys(entry)
-        self._pending_frames.update(steps)
-        self._set_active_frames(set(active_frame_keys))
+        active = set(active_frame_keys)
+        frames = {}
         if frame is not None:
-            for key in steps | self._active_frames:
+            for key in steps | active:
                 if key[1] != entry["sequence"] or key in self._frames:
                     continue
                 image = frame.copy()
                 image.setflags(write=False)
-                self._frames[key] = image
-        self.poll()
+                frames[key] = image
+        self._pending.append(pending)
+        self._calibrations.update(versions)
+        self._pending_frames.update(steps)
+        self._set_active_frames(active)
+        self._frames.update(frames)
 
     def _set_active_frames(self, active):
         for key in self._active_frames - active:

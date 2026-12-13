@@ -773,6 +773,25 @@ class MatchBridge(QObject):
             self.refresh_view()
 
     @Slot(str)
+    def holdFacingToken(self, token):
+        if not self._closed and not self.offline:
+            self.live.hold_facing_token(token)
+
+    @Slot(str)
+    def releaseFacingToken(self, token):
+        self.live.release_facing_token(token)
+
+    @Slot(str)
+    def selectFacing(self, token):
+        if self._closed or self.offline:
+            return
+        state = self.match.snapshot()
+        if self.flow.kind(state) == "live" and self.live.set_facing(token, state):
+            self.refresh_view()
+            if not state.playing:
+                self.advance()
+
+    @Slot(str)
     def inspectUnit(self, unit_id):
         if not self._closed:
             self.live.inspect(unit_id, self.match.snapshot())
@@ -804,8 +823,8 @@ class MatchBridge(QObject):
 
     @Slot(float, float)
     def setViewportSize(self, width, height):
-        if not self._closed:
-            self.live.set_viewport_size(width, height)
+        if not self._closed and self.live.set_viewport_size(width, height) and self.live.unit_id is not None:
+            self.publish_local_change()
 
     @Slot(str)
     def moveOrder(self, order):

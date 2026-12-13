@@ -36,7 +36,7 @@ conda run --no-capture-output -n RankSight python -m frontend.qt inputs/Ja5-2RIO
 
 ## UI 重构设计与 Qt 接入（D33／D34）
 
-Qt 的竖排信息卡和右半环沿用[设计截图](../docs/ui-archive/unit-info-reference.png)，边缘通过整体限位／缩放保持格式。Distance 数值直接标在测量连线上，提示及完成操作留在控制栏；LOS／Move 使用结果抽屉。
+Qt 的竖排信息卡和右半环沿用[设计截图](../docs/ui-archive/unit-info-reference.png)，边缘通过整体限位／缩放保持格式。Distance 数值直接标在测量连线上。Distance 与 LOS 使用底部单行控制栏，悬停预览结果，点 `Details` 滚动查看并复制完整明细，按 Esc 先关闭明细。LOS 期间隐藏信息卡和引线，保留正面箭头。Move 使用结果抽屉。
 
 应用核心按 D35／I14 迁出主体，以 `292dc30` 保存阶段 checkpoint。Qt 通过 application 命令及快照工作，验收状态见 [TODO I14](../TODO.md#7-叠加层与解说交互)。
 
@@ -52,7 +52,7 @@ Qt 的竖排信息卡和右半环沿用[设计截图](../docs/ui-archive/unit-in
 2. 在 Registration 里添加正／负点（或使用手绘 Rectangle／Four corners），导入 A／B 军表并绑定类型，并可按需使用 Terrain 标注地形。托盘尺寸来自 PDF 推导或目录，绑定确认当前 mask 后才拟合目标托盘。
 3. 用 `Front`／`F` 登记可用托盘的初始正面。`Save`／`S` 保存一次并锁定注册，`Start video`／`Space` 初始化所选追踪器后开始播放。Reset 开启新注册。
 
-直播的 Mask 和 Geom 各有观测时间。传播先发布 mask，托盘由独立 CPU worker 用同帧图像和 mask 拟合。Live 拟合暂时失败时，保留的虚线托盘框旁会显示对应实例 ID，当前 mask 标签仍随 mask 显示。`Masks`／`Trays` 控制显示，后台持续更新托盘，Distance、LOS 和 Move 使用最近接纳的有效几何。
+直播的 Mask 和 Geom 各有观测时间。传播先发布 mask，托盘由独立 CPU worker 用同帧图像和 mask 拟合。Live 中跟踪有效、当前 mask 非空且拟合失败时，同标定接纳位置能通过有效标定反投影的单位进入遮挡态，以带实例 ID 的虚线托盘框表示。Live Distance、LOS 和 Move 可以使用该位置，结果标明遮挡态来源。`Masks`／`Trays` 控制显示，后台持续更新托盘。历史记录使用当前接纳几何。
 
 ## 结构
 
@@ -234,7 +234,7 @@ EdgeTAM 失败实例先进入内部 Missing；`recovery_phase=queued/searching` 
 
 先在桌面设置里确认物理尺寸并在 Registration 完成 mask、类型和初始正面登记。直播中可在单位信息卡点 `Info` 编辑规则资料。Terrain 在未锁定的 Registration 工具栏。依次添加顶点，右键撤点，通过 `Save polygon` 填写资料。Live 和 Replay 只读显示已保存的地形。
 
-单位半环提供 Distance、LOS、Move。Distance 结果显示在测量连线上，LOS 和 Move 使用结果抽屉。Move 包含 `Double` 等指令选择。具体交互见 [Qt 客户端](qt/README.md)。
+单位半环提供 Distance、LOS、Move。Distance 在线上显示读数，LOS 在底栏显示摘要，Move 的抽屉包含 `Double` 等指令选择。Live Move 的正面输入和最简采样方案留在 Stage 2。具体交互见 [Qt 客户端](qt/README.md)。
 
 选择规则查询时画面继续播放，选中的实例随最新有效观测重新计算；一次查询中的托盘和规则输入仍取自同帧场景。结果显示 `Observed` 源时间与年龄，正在等待新结果时标为 `Updating`，过期几何图层暂不叠加。Space／Q 清除工具并回到最新实况，不解除注册锁。规则计算使用独立后台线程并合并待算观测，旧代次结果不能覆盖已清除或换标定后的结果。蓝色点表示采样到的可达**中心位置**，每个姿态的路径及朝向由组件返回；没有实心填充样本凸包，也没有宣称采样以外不可达。
 

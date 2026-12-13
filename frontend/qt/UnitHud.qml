@@ -37,8 +37,8 @@ Item {
     readonly property string sideKey: viewData.side || ""
     readonly property color sideColor: sideKey === "A" ? Theme.sideA : sideKey === "B" ? Theme.sideB : Theme.accent
 
-    onTargetCardXChanged: if (!brief.dragging) brief.x = targetCardX
-    onTargetCardYChanged: if (!brief.dragging) brief.y = targetCardY
+    onTargetCardXChanged: if (brief.visible && !brief.dragging) brief.x = targetCardX
+    onTargetCardYChanged: if (brief.visible && !brief.dragging) brief.y = targetCardY
     Component.onCompleted: {
         brief.x = targetCardX
         brief.y = targetCardY
@@ -53,13 +53,7 @@ Item {
     onWidthChanged: leader.requestPaint()
     onHeightChanged: leader.requestPaint()
     onImageRectChanged: leader.requestPaint()
-    onVisibleChanged: {
-        if (visible && !brief.dragging) {
-            brief.x = targetCardX
-            brief.y = targetCardY
-        }
-        leader.requestPaint()
-    }
+    onVisibleChanged: leader.requestPaint()
 
     Canvas {
         id: leader
@@ -73,7 +67,7 @@ Item {
             const accentStroke = String(Theme.overlaySelection)
             const haloStroke = "rgba(9, 14, 19, 0.90)"
 
-            if (hud.viewData.hasPosition) {
+            if (brief.visible && hud.viewData.hasPosition) {
                 const unitX = hud.imageRect.x + hud.viewData.centerX * hud.imageRect.width
                 const unitY = hud.imageRect.y + hud.viewData.centerY * hud.imageRect.height
                 const bx0 = brief.x
@@ -147,15 +141,79 @@ Item {
         }
     }
 
+    Repeater {
+        // Keep delegates alive across observations so a press retains its token.
+        model: hud.viewData.tool === "los" ? 4 : 0
+        delegate: Rectangle {
+            id: facingButton
+            required property int index
+            readonly property var arrow: (hud.viewData.facingArrows || [])[index]
+            readonly property bool selected: !!arrow && arrow.selected
+            objectName: "facingArrow_" + index
+            visible: !!arrow
+            z: 5
+            width: 38
+            height: 38
+            radius: height / 2
+            x: hud.imageRect.x + Math.max(2, Math.min(hud.imageRect.width - width - 2,
+                (arrow ? arrow.x : 0.5) * hud.imageRect.width - width / 2))
+            y: hud.imageRect.y + Math.max(2, Math.min(hud.imageRect.height - height - 2,
+                (arrow ? arrow.y : 0.5) * hud.imageRect.height - height / 2))
+            color: selected ? "#ffce68" : (facingHit.containsMouse ? "#334552" : "#e81b242e")
+            border.width: facingHit.containsMouse || selected ? 2 : 1
+            border.color: selected ? "#fff0bf" : (facingHit.containsMouse ? "#ffce68" : "#a9becd")
+
+            Item {
+                anchors.centerIn: parent
+                width: 20
+                height: 18
+                rotation: facingButton.arrow ? facingButton.arrow.angleDeg : 0
+                readonly property color stroke: facingButton.selected ? "#2a2016" : "#fbfcff"
+                Rectangle { x: 1; y: 7.5; width: 17; height: 3; radius: 1.5; color: parent.stroke }
+                Rectangle { x: 9; y: 7.5; width: 11; height: 3; radius: 1.5; color: parent.stroke; transformOrigin: Item.Right; rotation: 45 }
+                Rectangle { x: 9; y: 7.5; width: 11; height: 3; radius: 1.5; color: parent.stroke; transformOrigin: Item.Right; rotation: -45 }
+            }
+
+            MouseArea {
+                id: facingHit
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                property string pressedToken: ""
+                onPressed: {
+                    pressedToken = facingButton.arrow ? facingButton.arrow.token : ""
+                    if (pressedToken) ui.holdFacingToken(pressedToken)
+                }
+                function finishPress(activate) {
+                    const token = pressedToken
+                    pressedToken = ""
+                    if (!token) return
+                    if (activate) ui.selectFacing(token)
+                    ui.releaseFacingToken(token)
+                }
+                onReleased: mouse => finishPress(contains(Qt.point(mouse.x, mouse.y)))
+                onCanceled: finishPress(false)
+            }
+        }
+    }
+
     FloatingHudCard {
         id: brief
         objectName: "unitInformation"
+        visible: hud.viewData.tool !== "los"
         width: 274
         height: information.implicitHeight + 20
         imageRect: hud.imageRect
         stripeColor: hud.sideColor
         scale: hud.menuScale
         activeBorderWidth: 1.5
+        onVisibleChanged: {
+            if (visible && !dragging) {
+                x = hud.targetCardX
+                y = hud.targetCardY
+            }
+            leader.requestPaint()
+        }
         onXChanged: leader.requestPaint()
         onYChanged: leader.requestPaint()
         onHeightChanged: leader.requestPaint()

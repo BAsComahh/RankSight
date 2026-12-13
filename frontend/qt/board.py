@@ -11,6 +11,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
 from components.homography import transform_points
+from components.registration.rule_state import retained_tray
 from frontend.shared.layers import QueryLayers
 
 
@@ -392,6 +393,13 @@ def draw_dashed_poly(canvas, points, color, *, halo=(26, 20, 12), thickness=2, d
             pos += dash + gap
 
 
+def _retained_image_tray(state, prediction, object_id):
+    if state.stage != "playback" or state.mode != "live" or state.board.image_to_plane is None:
+        return None
+    return retained_tray(prediction, state.tracking, object_id, state.units.bindings.get(object_id),
+                         state.board.calibration_version, image_to_plane=state.board.image_to_plane)
+
+
 def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, terrain=True, selected_terrain=""):
     """Build transparent BGRA overlay (terrain + masks + trays + leader lines) & crisp QML badge coords."""
     width, height = size
@@ -450,11 +458,6 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
     bindings = state.units.bindings
     unconfirmed_ids = set(state.registration_unconfirmed) if state.stage == "register" else set()
     pred_trays = prediction.get("trays", {})
-    held_ids = set()
-    if trays and state.stage == "playback" and state.mode == "live" and state.board.image_to_plane is not None:
-        held_ids = (set(prediction.get("tray_errors", ())) - pred_trays.keys()
-                    - set(prediction.get("unavailable_ids", ())) - set(prediction.get("inactive_ids", ())))
-    plane_to_image = np.linalg.inv(state.board.image_to_plane) if held_ids else None
     items, retained_items = [], []
 
     for object_id, mask in zip(prediction["object_ids"], prediction["masks"]):
@@ -503,11 +506,10 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
             if trays and len(polygon):
                 cv2.polylines(rgba, [polygon], True, (12, 20, 26, 215), max(3, round(3.8 * scale)), cv2.LINE_AA)
                 cv2.polylines(rgba, [polygon], True, (*color, 255), max(2, round(2.0 * scale)), cv2.LINE_AA)
-        elif object_id in held_ids and x0 is not None:
-            tracking = state.tracking.get(unit_id)
-            last = tracking.last_accepted_position if tracking is not None else None
-            if last and last["calibration_version"] == state.board.calibration_version:
-                corners = transform_points(last["corners_mm"], plane_to_image)
+        elif trays:
+            held = _retained_image_tray(state, prediction, object_id)
+            if held is not None:
+                corners = np.asarray(held["corners_image"])
                 draw_dashed_poly(rgba, corners, (*color, 185), halo=(12, 20, 26, 135),
                                   thickness=max(1, round(1.6 * scale)), dash=round(9 * scale), gap=round(8 * scale))
                 if labels and unit_id:
@@ -616,6 +618,7 @@ class BoardRenderer:
             selected_terrain if state.stage == "register" else "",
             size,
             state.stage,
+            state.mode,
             masks,
             trays,
             labels,
@@ -646,8 +649,16 @@ class BoardRenderer:
             labels=labels, terrain=terrain, selected_terrain=selected_terrain,
         )
         hit_units = None
-        if state.current.prediction is not None and (masks or trays or labels):
-            hit_units = state.current.prediction, state.units.bindings
+        prediction = state.current.prediction
+        if prediction is not None:
+            if state.stage == "playback" and state.mode == "live":
+                retained_trays = {obj: tray for obj in prediction.get("tray_errors", ())
+                                  if (tray := _retained_image_tray(state, prediction, obj)) is not None}
+                hit_prediction = ({**prediction, "trays": {**prediction.get("trays", {}), **retained_trays}}
+                                  if retained_trays else prediction)
+                hit_units = hit_prediction, state.units.bindings
+            elif masks or trays or labels:
+                hit_units = prediction, state.units.bindings
         return key, rgba, badges, hit_units
 
     def sync_overlay(self, state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="",
@@ -702,7 +713,7 @@ class BoardRenderer:
 
     def _selection_bounds(self, state, selected, target):
         size = state.current.frame.shape[1::-1]
-        key = (state.source_ref.generation, state.current.view_revision, selected, target, size, state.stage)
+        key = (state.source_ref.generation, state.current.view_revision, selected, target, size, state.stage, state.mode)
         if key != self._bounds_key:
             self._selection = self._target = None
             prediction = state.current.prediction
@@ -713,6 +724,13 @@ class BoardRenderer:
                         xs = np.flatnonzero(mask.any(axis=0))
                         if len(xs):
                             bounds = (int(xs[0]), int(ys[0]), int(xs[-1]), int(ys[-1]))
+                            held = _retained_image_tray(state, prediction, object_id)
+                            if held is not None:
+                                points = np.asarray(held["corners_image"])
+                                left, top = np.floor(points.min(axis=0)).astype(int)
+                                right, bottom = np.ceil(points.max(axis=0)).astype(int)
+                                bounds = (min(bounds[0], left), min(bounds[1], top),
+                                          max(bounds[2], right), max(bounds[3], bottom))
                             if object_id == selected:
                                 self._selection = bounds
                             else:
@@ -724,6 +742,8 @@ class BoardRenderer:
         """Lightweight vector / corner / query overlay built only when interactive inputs change."""
         flow_key = flow.interactive_key(state) if flow is not None else None
         has_fronts = bool(trays and state.current.prediction is not None and state.rules.fronts)
+        has_query = (queries is not None and queries.result is not None and queries.result_request is not None
+                     and queries.result_current(state))
         recovery_only = (state.stage == "playback" and flow_key is not None and flow_key[0] == "recovery"
                          and selected is None and target is None and queries is None and not has_fronts)
         key = (
@@ -732,7 +752,7 @@ class BoardRenderer:
             selected,
             target,
             trays,
-            id(queries.result) if queries is not None else None,
+            (queries.epoch, id(queries.result)) if has_query else None,
             tuple(prompt["click_id"] for prompt in state.registration_prompts) if state.stage == "register" else (),
             repr(corners) if state.stage == "table" else None,
             tuple(map(tuple, points)) if state.stage == "table" else (),
@@ -751,7 +771,6 @@ class BoardRenderer:
 
         has_prompts = state.stage == "register" and bool(state.registration_prompts)
         has_corners = state.stage == "table" and (bool(corners) or bool(points))
-        has_query = queries is not None and queries.result is not None and queries.result_request is not None and queries.result_current(state)
         has_flow = flow is not None and flow.has_interactive(state)
 
         if not (self._selection or self._target or has_fronts or has_prompts or has_corners or has_query or has_flow):
@@ -775,12 +794,7 @@ class BoardRenderer:
             cv2.rectangle(rgba, (bx1, by1), (bx2, by2), (*_TARGET_BGR, 255), max(2, round(2.0 * scale)), cv2.LINE_AA)
 
         if has_query:
-            q_bgr = np.zeros((height, width, 3), np.uint8)
-            self.query_layers.draw(q_bgr, queries, state)
-            q_mask = q_bgr.any(axis=2)
-            if np.any(q_mask):
-                rgba[q_mask, :3] = np.clip(q_bgr[q_mask].astype(np.float32) / 0.6, 0, 255).astype(np.uint8)
-                rgba[q_mask, 3] = 230
+            self.query_layers.draw_bgra(rgba, queries, state)
 
         if has_fronts:
             trays_map = state.current.prediction.get("trays", {})

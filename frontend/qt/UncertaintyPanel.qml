@@ -46,25 +46,30 @@ Rectangle {
         readonly property bool danger: row.severity === "danger"
         readonly property bool warning: row.severity === "warning"
         readonly property bool selected: !removed && panel.selectedUnit === row.unitId
+        readonly property bool highlighted: !removed && (inspect.hovered || inspect.visualFocus)
         readonly property bool confirming: panel.confirmingGeneration === panel.generation
                                            && panel.confirmingUnit === row.unitId
         readonly property color sideColor: row.side === "B" ? Theme.sideB : Theme.sideA
+        readonly property color sideSoft: row.side === "B" ? Theme.sideBSoft : Theme.sideASoft
+        objectName: "liveUnit_" + row.unitId
         width: parent.width
-        height: contents.implicitHeight + 14
-        radius: Theme.radiusMd
-        color: danger ? Theme.dangerSoft : warning ? Theme.warningSoft
-                      : selected ? Theme.accentSoft : Theme.bgSubtle
-        border.color: danger ? Theme.dangerBorder : warning ? Theme.warningBorder
-                             : selected ? Theme.accentBorder : Theme.border
+        height: contents.implicitHeight + 6
+        radius: Theme.radiusSm
+        color: highlighted ? (danger || warning || selected ? Theme.bgHover : sideSoft)
+               : danger ? Theme.dangerSoft : warning ? Theme.warningSoft
+               : selected ? Theme.accentSoft : Theme.bgSubtle
+        border.width: selected ? 2 : 1
+        border.color: selected ? Theme.selection : highlighted ? sideColor
+                      : danger ? Theme.dangerBorder : warning ? Theme.warningBorder : Theme.border
         clip: true
 
         Rectangle {
-            x: 1
+            x: 2
             y: 5
             width: 3
             height: parent.height - 10
             radius: 1.5
-            color: card.removed ? Theme.borderStrong : card.sideColor
+            color: card.removed ? Theme.borderStrong : card.selected ? Theme.selection : card.sideColor
         }
 
         ColumnLayout {
@@ -72,89 +77,167 @@ Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.leftMargin: 11
-            anchors.rightMargin: 8
-            anchors.topMargin: 7
-            spacing: 4
+            anchors.leftMargin: 9
+            anchors.rightMargin: 4
+            anchors.topMargin: 3
+            spacing: 3
 
-            AbstractButton {
-                objectName: "inspect_" + card.row.unitId
+            RowLayout {
                 Layout.fillWidth: true
-                enabled: !card.removed
-                focusPolicy: Qt.TabFocus
-                implicitHeight: label.implicitHeight
-                Accessible.name: card.row.unitId + " " + card.row.name
-                onClicked: panel.inspectRequested(card.row.unitId)
-                contentItem: Column {
-                    id: label
-                    spacing: 2
-                    Text {
-                        width: parent.width
-                        text: card.row.unitId + "  " + card.row.name
-                        elide: Text.ElideRight
-                        color: card.removed ? Theme.inkMuted : Theme.ink
-                        font.pixelSize: Theme.textSm
-                        font.weight: Font.DemiBold
+                spacing: 2
+
+                AbstractButton {
+                    id: inspect
+                    objectName: "inspect_" + card.row.unitId
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    enabled: !card.removed
+                    hoverEnabled: true
+                    focusPolicy: Qt.TabFocus
+                    implicitHeight: 26
+                    Accessible.name: card.row.unitId + " " + card.row.name
+                    onClicked: panel.inspectRequested(card.row.unitId)
+                    contentItem: Column {
+                        id: label
+                        spacing: 0
+                        Text {
+                            width: parent.width
+                            height: 13
+                            verticalAlignment: Text.AlignVCenter
+                            text: card.row.unitId
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: card.removed ? Theme.inkMuted : card.selected ? Theme.selection : Theme.ink
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            visible: card.row.name.length > 0
+                            width: parent.width
+                            height: 13
+                            verticalAlignment: Text.AlignVCenter
+                            text: card.row.name
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Theme.inkSecondary
+                            font.family: Theme.fontBody
+                            font.pixelSize: 10
+                        }
                     }
-                    Text {
-                        visible: !card.removed
-                        width: parent.width
-                        text: card.row.statusText
-                        wrapMode: Text.Wrap
-                        color: card.danger ? Theme.modeRecovery : card.warning ? Theme.warning : Theme.inkSecondary
-                        font.pixelSize: Theme.textXs
+                    HoverHandler { enabled: inspect.enabled; cursorShape: Qt.PointingHandCursor }
+                    ToolTip.visible: enabled && hovered
+                    ToolTip.delay: 450
+                    ToolTip.text: [card.row.unitId + (card.row.name ? " · " + card.row.name : ""),
+                                   card.row.statusText, card.row.details].filter(Boolean).join("\n")
+                }
+
+                AbstractButton {
+                    id: removeButton
+                    objectName: "remove_" + card.row.unitId
+                    visible: !card.removed && !card.confirming
+                    text: "×"
+                    implicitWidth: 24
+                    implicitHeight: 24
+                    Layout.minimumWidth: 24
+                    hoverEnabled: true
+                    focusPolicy: Qt.TabFocus
+                    readonly property bool highlighted: hovered || visualFocus
+                    Accessible.name: "Remove " + card.row.unitId
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 450
+                    ToolTip.text: Accessible.name
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: removeButton.down ? Theme.danger : removeButton.highlighted ? Theme.dangerSoft : "transparent"
+                        border.color: removeButton.highlighted ? Theme.modeRecovery : "transparent"
+                    }
+                    contentItem: Text {
+                        text: removeButton.text
+                        font.family: Theme.fontBody
+                        font.pixelSize: 18
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        color: removeButton.down ? "white" : removeButton.highlighted ? Theme.modeRecovery : Theme.inkSecondary
+                        opacity: removeButton.highlighted ? 1 : 0.78
+                    }
+                    onClicked: {
+                        panel.confirmingGeneration = panel.generation
+                        panel.confirmingUnit = card.row.unitId
                     }
                 }
-                ToolTip.visible: hovered && card.row.details.length > 0
-                ToolTip.text: card.row.details
+
+                ConsoleButton {
+                    objectName: "restore_" + card.row.unitId
+                    visible: card.removed
+                    text: "Restore"
+                    variant: "subtle"
+                    implicitHeight: 22
+                    padding: 0
+                    leftPadding: 6
+                    rightPadding: 6
+                    focusPolicy: Qt.TabFocus
+                    onClicked: panel.restoreRequested(card.row.unitId, panel.generation)
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: !card.removed && card.row.statusText !== "Tracking"
+                text: card.row.statusText
+                font.pixelSize: 10
+                wrapMode: Text.Wrap
+                color: card.danger ? Theme.modeRecovery : card.warning ? Theme.warning : Theme.inkSecondary
+            }
+
+            ConsoleButton {
+                objectName: "recover_" + card.row.unitId
+                Layout.fillWidth: true
+                visible: card.row.canRecover && !card.confirming
+                text: "Recover"
+                variant: "subtle"
+                implicitHeight: 22
+                padding: 0
+                leftPadding: 0
+                rightPadding: 0
+                focusPolicy: Qt.TabFocus
+                onClicked: panel.recoverRequested(card.row.unitId)
             }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 5
-
-                ConsoleButton {
-                    objectName: "recover_" + card.row.unitId
-                    visible: card.row.canRecover && !card.confirming
-                    text: "Recover"
-                    variant: "subtle"
-                    implicitHeight: 24
-                    leftPadding: 8
-                    rightPadding: 8
-                    focusPolicy: Qt.TabFocus
-                    onClicked: panel.recoverRequested(card.row.unitId)
-                }
-                Item { Layout.fillWidth: true }
+                visible: !card.removed && card.confirming
+                spacing: 3
                 ConsoleButton {
                     objectName: "cancelRemove_" + card.row.unitId
-                    visible: !card.removed && card.confirming
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: "Cancel"
                     variant: "subtle"
-                    implicitHeight: 24
-                    leftPadding: 8
-                    rightPadding: 8
+                    implicitHeight: 22
+                    padding: 0
+                    leftPadding: 0
+                    rightPadding: 0
                     focusPolicy: Qt.TabFocus
                     onClicked: panel.cancelConfirmation()
                 }
                 ConsoleButton {
-                    objectName: (card.removed ? "restore_" : card.confirming ? "confirmRemove_" : "remove_") + card.row.unitId
-                    text: card.removed ? "Restore" : card.confirming ? "Confirm" : "Remove"
-                    variant: card.confirming ? "danger" : card.removed ? "subtle" : "ghost"
-                    implicitHeight: 24
-                    leftPadding: 8
-                    rightPadding: 8
+                    objectName: "confirmRemove_" + card.row.unitId
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: "Confirm"
+                    variant: "danger"
+                    implicitHeight: 22
+                    padding: 0
+                    leftPadding: 0
+                    rightPadding: 0
                     focusPolicy: Qt.TabFocus
                     onClicked: {
-                        if (card.removed) {
-                            panel.restoreRequested(card.row.unitId, panel.generation)
-                        } else if (card.confirming) {
-                            const generation = panel.confirmingGeneration
-                            panel.cancelConfirmation()
-                            panel.removeRequested(card.row.unitId, generation)
-                        } else {
-                            panel.confirmingGeneration = panel.generation
-                            panel.confirmingUnit = card.row.unitId
-                        }
+                        if (!card.confirming) return
+                        const generation = panel.confirmingGeneration
+                        panel.cancelConfirmation()
+                        panel.removeRequested(card.row.unitId, generation)
                     }
                 }
             }
@@ -176,11 +259,21 @@ Rectangle {
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
             }
-            Text {
-                text: String(panel.viewData.totalCount)
-                color: Theme.inkSecondary
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.textXs
+            Rectangle {
+                implicitWidth: countBadge.implicitWidth + 14
+                implicitHeight: 22
+                radius: height / 2
+                color: Theme.bgTrack
+                border.color: Theme.borderSoft
+                Text {
+                    id: countBadge
+                    anchors.centerIn: parent
+                    text: String(panel.viewData.totalCount)
+                    color: Theme.inkSecondary
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.textXs
+                    font.weight: Font.DemiBold
+                }
             }
         }
 
@@ -192,31 +285,66 @@ Rectangle {
             clip: true
             contentWidth: availableWidth
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
+            readonly property real scrollInset: ScrollBar.vertical.size < 1 ? ScrollBar.vertical.width + 4 : 0
 
             Column {
-                width: rosterScroll.availableWidth - 7
+                width: rosterScroll.availableWidth - rosterScroll.scrollInset
                 spacing: 6
 
-                Repeater {
-                    model: ["A", "B"]
-                    Column {
-                        id: group
-                        required property string modelData
-                        readonly property var rows: modelData === "A" ? panel.viewData.rowsA : panel.viewData.rowsB
-                        width: parent.width
-                        visible: rows.length > 0
-                        spacing: 5
-                        Text {
-                            text: "List " + group.modelData
-                            color: group.modelData === "A" ? Theme.sideA : Theme.sideB
-                            font.pixelSize: Theme.textSm
-                            font.weight: Font.DemiBold
-                        }
-                        Repeater {
-                            model: group.rows
-                            delegate: Card {
-                                required property var modelData
-                                row: modelData
+                RowLayout {
+                    width: parent.width
+                    spacing: 6
+
+                    Repeater {
+                        model: ["A", "B"]
+                        Column {
+                            id: group
+                            required property string modelData
+                            readonly property var rows: modelData === "A" ? panel.viewData.rowsA : panel.viewData.rowsB
+                            readonly property color sideColor: modelData === "A" ? Theme.sideA : Theme.sideB
+                            readonly property color sideSoft: modelData === "A" ? Theme.sideASoft : Theme.sideBSoft
+                            visible: rows.length > 0
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.minimumWidth: 0
+                            Layout.alignment: Qt.AlignTop
+                            spacing: 3
+
+                            RowLayout {
+                                width: parent.width
+                                spacing: 5
+                                Rectangle {
+                                    implicitWidth: listLabel.implicitWidth + 16
+                                    implicitHeight: 18
+                                    radius: height / 2
+                                    color: group.sideSoft
+                                    border.color: group.sideColor
+                                    Text {
+                                        id: listLabel
+                                        anchors.centerIn: parent
+                                        text: "List " + group.modelData
+                                        color: group.sideColor
+                                        font.family: Theme.fontBody
+                                        font.pixelSize: Theme.textXs
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                                Item { Layout.fillWidth: true }
+                                Text {
+                                    text: String(group.rows.length)
+                                    color: Theme.inkMuted
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: Theme.textXs
+                                }
+                            }
+
+                            Repeater {
+                                model: group.rows
+                                delegate: Card {
+                                    required property var modelData
+                                    row: modelData
+                                }
                             }
                         }
                     }

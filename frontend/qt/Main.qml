@@ -30,7 +30,7 @@ ApplicationWindow {
     readonly property bool liveSideOpen: liveProfileOpen || liveUnitsOpen
     readonly property real liveSideWidth: liveProfileOpen
         ? (window.width < 1000 ? 276 : 304)
-        : (window.width < 1000 ? 260 : 292)
+        : (window.width < 1000 ? 272 : 300)
     readonly property bool liveConsoleNeeded: window.live && window.flowKind === "live" && (
         ui.console.tool !== "select" || (ui.console.selected && !ui.console.canQuery)
     )
@@ -916,6 +916,7 @@ ApplicationWindow {
             }
 
             LiveConsole {
+                id: liveConsole
                 visible: window.liveConsoleNeeded
                 Layout.fillWidth: true
                 viewData: ui.console
@@ -1130,7 +1131,7 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Undo]; enabled: window.recoveryQuadMode && !window.modalOpen && !window.textInputActive; onActivated: flow.undoRecoveryVertex() }
     Shortcut {
         sequence: "Escape"
-        enabled: window.live && !window.modalOpen && !window.textInputActive
+        enabled: window.live && !window.modalOpen && !window.textInputActive && !liveConsole.detailsOpen
         onActivated: {
             if (flow.state.profileOpen)
                 flow.closeProfile()
