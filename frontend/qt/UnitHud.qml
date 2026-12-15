@@ -57,6 +57,8 @@ Item {
 
     Canvas {
         id: leader
+        objectName: "unitLeader"
+        visible: brief.visible
         anchors.fill: parent
         antialiasing: true
         onPaint: {
@@ -141,9 +143,101 @@ Item {
         }
     }
 
+    Item {
+        id: ghost
+        objectName: "movePreviewOverlay"
+        z: 1.5
+        x: hud.imageRect.x
+        y: hud.imageRect.y
+        width: hud.imageRect.width
+        height: hud.imageRect.height
+        readonly property var dataSet: ui.movePreview
+        visible: hud.viewData.tool === "move" && !!dataSet.corners
+        onDataSetChanged: ghostCanvas.requestPaint()
+        onVisibleChanged: if (visible) ghostCanvas.requestPaint()
+
+        Canvas {
+            id: ghostCanvas
+            anchors.fill: parent
+            antialiasing: true
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                if (!ghost.visible) return
+                const m = ghost.dataSet
+                ctx.lineCap = "round"
+                ctx.lineJoin = "round"
+                function trace(points, color, weight, closed) {
+                    ctx.beginPath()
+                    ctx.moveTo(points[0][0] * width, points[0][1] * height)
+                    for (let i = 1; i < points.length; ++i)
+                        ctx.lineTo(points[i][0] * width, points[i][1] * height)
+                    if (closed) {
+                        ctx.closePath()
+                        ctx.fillStyle = "rgba(255,183,54,0.38)"
+                        ctx.fill()
+                    }
+                    ctx.lineWidth = weight + 3
+                    ctx.strokeStyle = "#131d26"
+                    ctx.stroke()
+                    ctx.lineWidth = weight
+                    ctx.strokeStyle = color
+                    ctx.stroke()
+                }
+                trace(m.path, "#fff5cb", 2, false)
+                for (const i of m.pivots) {
+                    const p = m.path[i]
+                    ctx.beginPath()
+                    ctx.arc(p[0] * width, p[1] * height, 4, 0, Math.PI * 2)
+                    ctx.fillStyle = "#ffca57"
+                    ctx.fill()
+                    ctx.lineWidth = 2
+                    ctx.strokeStyle = "#131d26"
+                    ctx.stroke()
+                }
+                trace(m.corners, "#ffc24c", 2, true)
+                trace(m.front, "#fff7c2", 3.5, false)
+                trace(m.direction, "#fff7c2", 2.5, false)
+                const a = m.direction[0], b = m.direction[1]
+                const angle = Math.atan2((b[1]-a[1])*height, (b[0]-a[0])*width)
+                function wing(theta) {
+                    return [b[0]-6*Math.cos(theta)/width, b[1]-6*Math.sin(theta)/height]
+                }
+                trace([wing(angle-0.6), b, wing(angle+0.6)], "#fff7c2", 2, false)
+            }
+        }
+        Rectangle {
+            readonly property real cx: ghost.visible ? ghost.dataSet.center[0] * ghost.width : 0
+            readonly property real trayTop: ghost.visible ? Math.min(...ghost.dataSet.corners.map(p => p[1])) * ghost.height : 0
+            readonly property real trayBottom: ghost.visible ? Math.max(...ghost.dataSet.corners.map(p => p[1])) * ghost.height : 0
+            width: Math.min(ghost.width, ghostLabel.implicitWidth + 22)
+            height: 25
+            // Place the label on the side opposite the witness path.
+            readonly property bool below: ghost.visible && ghost.dataSet.center[1] > ghost.dataSet.path[0][1]
+            readonly property bool alignRight: ghost.visible && ghost.dataSet.center[0] > ghost.dataSet.path[0][0]
+            x: Math.max(0, Math.min(ghost.width - width, cx - width * (alignRight ? 0.2 : 0.8)))
+            y: (below && trayBottom + height + 9 <= ghost.height) || trayTop < height + 9
+               ? Math.min(ghost.height - height, trayBottom + 9) : trayTop - height - 9
+            radius: height/2
+            color: "#f0121b23"
+            border.color: "#ffd083"
+            Text {
+                id: ghostLabel
+                anchors.centerIn: parent
+                text: ghost.dataSet.label || ""
+                color: "#ffe7ae"
+                font.pixelSize: 12
+                font.family: Theme.fontBody
+                font.weight: Font.DemiBold
+            }
+        }
+    }
+
     Repeater {
         // Keep delegates alive across observations so a press retains its token.
-        model: hud.viewData.tool === "los" ? 4 : 0
+        model: (hud.viewData.tool === "los" || hud.viewData.tool === "move") ? 4 : 0
         delegate: Rectangle {
             id: facingButton
             required property int index
@@ -200,7 +294,7 @@ Item {
     FloatingHudCard {
         id: brief
         objectName: "unitInformation"
-        visible: hud.viewData.tool !== "los"
+        visible: hud.viewData.tool !== "los" && hud.viewData.tool !== "move"
         width: 274
         height: information.implicitHeight + 20
         imageRect: hud.imageRect

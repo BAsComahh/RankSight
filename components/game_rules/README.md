@@ -1,8 +1,10 @@
 # Mini-rulebook geometry prototype
 
 `validate_scene`, `measure_distance`, `line_of_sight`, and `reachable_poses`
-accept plain scene dictionaries. They import no model, UI, GPU backend, or
-third-party library. Distances use millimetres internally and 25.4 mm/inch.
+accept plain scene dictionaries. The core planar geometry uses the Python
+standard library. The movement module imports NumPy to pack compact `SpanBatch`
+results. Queries load no model, UI or GPU backend. Distances use millimetres
+internally and 25.4 mm/inch.
 The screen plane is x-right/y-down. `heading_deg` describes the outward normal
 of the declared front edge, clockwise from screen-right. Corners retain their
 cyclic order and original front-edge index after a rotation.
@@ -23,8 +25,9 @@ depth]`, `units`, and `terrain`. Units carry `unit_id`, four cyclic rectangular
 `corners_mm`, `front_edge` (0..3 or null), `height`, `speed_in`, `side`,
 `unit_kind` (`ordinary`, `war_engine`, `individual`, or null), `special_rules`,
 and `state: {engaged, wavering}`. Missing numeric facts become null. Missing
-state flags remain unknown; movement orders that could be prohibited are
-unavailable until their relevant flags are confirmed. Terrain carries
+state flags remain unknown in the validated scene. The Move preview alone
+assumes missing Engaged and Wavering are false and a missing kind is ordinary,
+with a warning for each assumption. Terrain carries
 `terrain_id`, a simple `polygon_mm`, `kind` (`blocking`, `difficult`,
 `obstacle`, `hill`, `decorative`), and `height`. Obstacle height defaults to 1
 when missing or null, and explicit values other than 1 are invalid. Heights are agreed game height
@@ -48,32 +51,70 @@ returns `uncertain`. Only an analytically disjoint front arc yields `blocked`.
 Tangency is treated conservatively as a LOS obstruction. This is LOS only,
 not cover, ranged-attack permission, or charge eligibility.
 
-Movement returns a discrete subset of reachable centres **and orientations**,
-each with a piecewise translation/pivot witness. It never fills a convex hull
-of endpoints. Default Advance enumerates 1,715 candidate paths before
-deduplication: translation lengths on four equal budget divisions and two
-independent pivots in 30-degree steps, including exact +/-90-degree pivots.
-Double permits one pivot and twice Speed; Back/Side permit one pivot and half
-Speed. Change Facing samples a full turn. Halt preserves the pose. All pivots
-retain the centre; their rotational sweeps may pass through units, terrain,
-and the table edge. Pivot endpoints and final endpoints must be clear and on
-the table. Translation uses the exact convex swept footprint of the rectangle,
-not point sampling. It may pass through friendly bases; its final endpoint
-cannot overlap any unit. Unknown-side units block traversal. A zero-angle
-split in a straight path is not an artificial pivot requiring clearance.
-Positive-area overlap is distinct from boundary contact (mini-book pp12/15).
-The supplied Engaged flag is never inferred from contact.
+## Movement preview
 
-Supported special rules are Fly, Pathfinder, and Leaper. Fly ignores traversal
-blockers but must end clear of units and Blocking Terrain; the prototype
-conservatively also clears intermediate pivot endpoints. Pathfinder exempts
-Difficult Terrain only when moving Double; Obstacles still block Double.
-War Engines cannot Double and treat Obstacles as Blocking Terrain. Individual
-movement is explicitly unavailable, since its free facing before the order is
-not implemented. Unsupported special rules are reported in warnings and do
-not establish full legality. Speed must already include any manually resolved
-stat changes; auras, conditional bonuses and full-book exceptions are not
-resolved here. Charge and all combat/recovery/identity logic are outside scope.
+`reachable_poses(scene, unit_id, order='advance', angle_step_deg=7.5, distance_steps=None, *, front_edge=None, cancel=None, station_step_mm=None, min_angle_step_deg=3.75, discontinuity_distance_mm=25.4, frontier_cell_mm=25.4, frontier_heading_bin_deg=15.0, frontier_rounds=1, max_second_stations=None, max_rays=None, refine_second_pivot=True, compact=False)`
+uses a temporary front edge (0–3), falling back to the registered edge when omitted.
+Cancellation returns `None`. Results include the chosen edge, retained IDs and scene
+completeness even for unavailable orders.
+
+Each `spans` entry describes one continuous interval of legal landing distances.
+A moving separating-axis test limits straight travel against enemies, unknown
+sides and blocking terrain. Friendly overlap excludes landings only. Contact is
+allowed. The hull of the two endpoint rectangles describes that interval's
+footprint. Neither gaps between intervals nor rotational sweeps are filled.
+The starting pose may be noisy. An overlap warning names the conflict and Halt
+has no certified landing there. A pivot that ends clear can still succeed.
+
+Advance allows two turns of up to 90° and one Speed of total translation.
+Double allows one turn and twice Speed. Back and either Sidestep allow one
+turn and half Speed, relative to the new heading. Pivot stations include
+both ends, interior overlap events and evenly spaced subdivisions at most
+12.7 mm apart by default, including stations inside friendly overlap. Explicit
+`distance_steps` (1–20) uses at least six divisions and excludes `station_step_mm`.
+The base grid includes straight travel and both 90° limits. Change Facing also
+includes all cardinal turns and reuses the zero sample at 360°. After the base
+scan, clearance, blocker or interval-count changes and distance jumps above
+25.4 mm trigger bisection down to 3.75°. Disable `refine_second_pivot` to keep
+the base resolution for second turns.
+
+Advance considers consecutive and terminal pivots. Only exactly equal normalized
+poses compete on remaining distance. Half-open 25.4 mm × 25.4 mm × 15° cells
+schedule one station per cell per round. The heading bin width must be between
+0.25° and 360° inclusive and divide 360° evenly. Each bin includes its lower
+edge and excludes its upper edge. Within a cell, origin, terminal and
+boundary stations take priority, then greater remaining distance. The default
+is one round. Set `frontier_rounds=None` to exhaust the queues. Optional
+`max_second_stations` and `max_rays` limit counts without a time cutoff.
+`pivot2_raw_candidates` (alias `pivot2_candidates`) counts all candidates.
+Subtract `pivot2_exact_duplicates` and `pivot2_selected` to get `pivot2_pruned`
+(alias `pruned_pivot2_stations`). A partially cast station counts as selected.
+`truncated` means a ray was refused or a unique station was skipped. Even an
+exhaustive pass over this grid can miss a narrow gap.
+Only real pivot endpoints and final landings must clear every obstacle.
+The order constraints and sampled stations make this an estimate.
+Unexplored paths may exist.
+
+`path_prefix`, `travel_dir`, `s_mm` and `e_mm` reconstruct any landing on the
+span. `max_reach_mm` measures cumulative translation along the longest sampled
+legal path. The legacy `poses` list samples at most 400 witnesses. Use `spans`
+for all sampled intervals and `stats` for ray and pruning counts.
+
+The default result uses JSON-compatible dictionaries. Live uses `compact=True`
+and receives an immutable `SpanBatch`. Its contiguous arrays use read-only bytes
+backing. Split `hull_points` by `hull_counts` for individual convex polygons.
+Call `spans.path_prefix(i)` to reconstruct one path from a shared pre-turn
+prefix and the signed final pivot. An unavailable order has zero spans.
+See [the design and controlled comparisons](../../项目思路.md#live-move-stage2).
+
+Engaged permits only Halt here. Wavering permits Halt, Change Facing and Back.
+Only translations require positive Speed. Individuals use the selected facing,
+with a reminder about free pre-order turning. Fly ignores traversal but must
+land clear of units and blocking terrain. Its intermediate pivots conservatively
+require clearance too. Double treats obstacles and difficult terrain as blocking.
+Pathfinder exempts only the latter. War Engines cannot Double and always treat
+obstacles as blocking. Other special rules, including Leaper for movement,
+trigger warnings. Charge and combat resolution remain outside scope.
 
 Sources: supplied *Kings of War IV Mini Rulebook*, printed pp10–12 (arc,
 height, LOS, distance), pp14–15 (orders/interpenetration), p19 (Engaged),

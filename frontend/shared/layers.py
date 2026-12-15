@@ -3,6 +3,7 @@
 import cv2
 import numpy as np
 
+from components.game_rules import SpanBatch
 from components.homography import transform_points
 from components.registration.rule_state import inverse_projection
 
@@ -118,21 +119,53 @@ class _Overlay:
         if result.get("mode") == "los_many" and result.get("status") == "ok":
             self.los_many(result)
             return
+        if result.get("mode") == "move" or "poses" in result:
+            self.move_range(result)
+            return
         line = result.get("line_mm")
         if "point_a_mm" in result:
             line = [result["point_a_mm"], result["point_b_mm"]]
         if line is not None:
             color = (153, 224, 96) if result.get("status") in ("ok", "clear") else (80, 145, 255)
             self.witness(line, color)
-        poses = result.get("poses", ())
-        if poses:
-            for index in np.linspace(0, len(poses) - 1, min(12, len(poses)), dtype=int):
-                points = self.project(poses[index]["corners_mm"])
-                self.polygon(points, _HALO, 215, 3)
-                self.polygon(points, (240, 190, 60), 235, 1)
-            for point in self.project([pose["center_mm"] for pose in poses]):
-                self.dot(point, _HALO, 4, 220)
-                self.dot(point, (255, 220, 100), 2)
+
+    def move_range(self, result):
+        spans = result.get("spans", ())
+        if isinstance(spans, SpanBatch) and len(spans):
+            points, counts = spans.hull_points, spans.hull_counts
+        else:
+            polygons = ([span["hull_mm"] for span in spans] if len(spans)
+                        else [pose["corners_mm"] for pose in result.get("poses", ())])
+            points = [point for polygon in polygons for point in polygon]
+            counts = [len(polygon) for polygon in polygons]
+        if len(counts):
+            projected = self.project(points)
+            mask = np.zeros(self.bgra.shape[:2], np.uint8)
+            for polygon in np.split(projected, np.cumsum(counts)[:-1]):
+                cv2.fillConvexPoly(mask, polygon, 255)
+            complete = result.get("geometry_complete", True)
+            color = (206, 214, 72) if complete else _AMBER
+            self.bgra[mask != 0] = (*color, 58 if complete else 52)
+            contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+            for i, contour in enumerate(contours):
+                dashed = not complete and hierarchy[0, i, 3] < 0
+                lines = _contour_dashes(contour) if dashed else [contour]
+                cv2.polylines(self.bgra, lines, not dashed, (*_HALO, 215), 5, cv2.LINE_AA)
+                cv2.polylines(self.bgra, lines, not dashed, (*color, 255), 2, cv2.LINE_AA)
+        if result.get("front_edge_mm"):
+            edge = self.project(result["front_edge_mm"])
+            self.line(edge, _HALO, 220, 7)
+            self.line(edge, _AMBER, 255, 3)
+
+
+def _contour_dashes(contour):
+    """Sample by arc length so short raster edges do not restart the pattern."""
+    points = np.vstack((contour[:, 0], contour[0]))
+    lengths = np.r_[0., np.linalg.norm(np.diff(points, axis=0), axis=1).cumsum()]
+    samples = np.arange(0, lengths[-1], 1.)
+    pixels = np.column_stack([np.interp(samples, lengths, axis) for axis in points.T])
+    pixels = np.rint(pixels).astype(np.int32)
+    return [pixels[i:i+10] for i in range(0, len(pixels), 17)]
 
 
 class QueryLayers:

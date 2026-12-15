@@ -36,13 +36,15 @@ conda run --no-capture-output -n RankSight python -m frontend.qt inputs/Ja5-2RIO
 
 ## UI 重构设计与 Qt 接入（D33／D34）
 
-Qt 的竖排信息卡和右半环沿用[设计截图](../docs/ui-archive/unit-info-reference.png)，边缘通过整体限位／缩放保持格式。Distance 数值直接标在测量连线上。Distance 与 LOS 使用底部单行控制栏，悬停预览结果，点 `Details` 滚动查看并复制完整明细，按 Esc 先关闭明细。LOS 期间隐藏信息卡和引线，保留正面箭头。Move 使用结果抽屉。
+Qt 的竖排信息卡和右半环沿用[设计截图](../docs/ui-archive/unit-info-reference.png)，边缘通过整体限位／缩放保持格式。Distance 数值直接标在测量连线上。Distance、LOS 和 Move 使用底部单行控制栏，悬停预览结果，点 `Details` 滚动查看并复制完整明细，按 Esc 先关闭明细。LOS 和 Move 期间隐藏信息卡和引线，保留四个正面箭头。Move 的命令菜单向上展开，悬停占地区域查看落点和转向路径。
+
+Live Move 在派发前读取 [MOVE_PARAMETERS](../application/config.py)，同一份快照参与请求与场景缓存判等并传给工作线程。默认按 12.7 mm 站距、7.5° 基础角、突变处 3.75° 采样，Advance 按位置和角度分格轮询一轮。配置改变会使旧结果失效。工作线程打包只读 `SpanBatch`，发布和前端读取复用同一批数组，悬停只展开选中路径。详见[规则接口与采样限制](../components/game_rules/README.md#movement-preview)。
 
 应用核心按 D35／I14 迁出主体，以 `292dc30` 保存阶段 checkpoint。Qt 通过 application 命令及快照工作，验收状态见 [TODO I14](../TODO.md#7-叠加层与解说交互)。
 
 2026-11-10 确认先设计、再实施。操作者控制台保持视频为主。独立观众窗口计划自动跟随控制台 Live／Replay／What-if 模式，需求与状态见 [TODO I13](../TODO.md#7-叠加层与解说交互)。
 
-后续 D34 已选择底部抽屉：日常默认 Select，直接点单位展开环形 Move／Distance／LOS 及详情，不保留 Selected unit 下拉和重复尺寸／朝向字段；不确定项只按需显示 Estimated: mask／facing／mask + facing。手绘稿后的单位选中交互已认可为设计基线：左侧只读 Damage／Speed、右侧半环动作，菜单固定而选中框继续跟踪。Damage 编辑待后续；该版 Live 主交互现已接入 Qt，并完成受控主路径检查，后续辅助流程见 Qt 操作说明。
+D34 最初选择底部抽屉，当前查询使用 40 px 单行底栏。日常默认 Select，直接点单位展开环形 Move／Distance／LOS 及详情，不保留 Selected unit 下拉和重复尺寸／朝向字段；不确定项只按需显示 Estimated: mask／facing／mask + facing。手绘稿后的单位选中交互已认可为设计基线：左侧只读 Damage／Speed、右侧半环动作，菜单固定而选中框继续跟踪。Damage 编辑待后续；该版 Live 主交互现已接入 Qt，并完成受控主路径检查，后续辅助流程见 Qt 操作说明。
 
 [单位半环／底部抽屉原型](../docs/ui-archive/unit-radial-console.html)保留样例交互及观众窗口、What-if 草图。正式操作见 [Qt 客户端](qt/README.md)。
 
@@ -234,9 +236,9 @@ EdgeTAM 失败实例先进入内部 Missing；`recovery_phase=queued/searching` 
 
 先在桌面设置里确认物理尺寸并在 Registration 完成 mask、类型和初始正面登记。直播中可在单位信息卡点 `Info` 编辑规则资料。Terrain 在未锁定的 Registration 工具栏。依次添加顶点，右键撤点，通过 `Save polygon` 填写资料。Live 和 Replay 只读显示已保存的地形。
 
-单位半环提供 Distance、LOS、Move。Distance 在线上显示读数，LOS 在底栏显示摘要，Move 的抽屉包含 `Double` 等指令选择。Live Move 的正面输入和最简采样方案留在 Stage 2。具体交互见 [Qt 客户端](qt/README.md)。
+单位半环提供 Distance、LOS、Move。Distance 在线上显示读数，LOS 和 Move 在 40 px 底栏显示摘要。Move 先选临时正面，切换命令保留方向，切换单位重选方向。青色表示已采到路径的终点占地，场景不完整时改用琥珀色虚线。具体交互见 [Qt 客户端](qt/README.md)。
 
-选择规则查询时画面继续播放，选中的实例随最新有效观测重新计算；一次查询中的托盘和规则输入仍取自同帧场景。结果显示 `Observed` 源时间与年龄，正在等待新结果时标为 `Updating`，过期几何图层暂不叠加。Space／Q 清除工具并回到最新实况，不解除注册锁。规则计算使用独立后台线程并合并待算观测，旧代次结果不能覆盖已清除或换标定后的结果。蓝色点表示采样到的可达**中心位置**，每个姿态的路径及朝向由组件返回；没有实心填充样本凸包，也没有宣称采样以外不可达。
+选择规则查询时画面继续播放，选中的实例随最新有效观测重新计算；一次查询中的托盘和规则输入仍取自同帧场景。结果显示 `Observed` 源时间与年龄，正在等待新结果时标为 `Updating`，过期几何图层暂不叠加。Space／Q 清除工具并回到最新实况，不解除注册锁。规则计算使用独立后台线程并合并待算观测，旧代次结果不能覆盖已清除或换标定后的结果。Move 将每个合法落地区间的托盘占地合并显示。悬停可预览目的托盘、正面和转向路径。未着色区域仍可能存在漏采的路径。
 
 Qt 规则资料和地形表单打开时，源播放、追踪与历史继续。编辑提交通过应用命令校验所属会话及标定版本。
 

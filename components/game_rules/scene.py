@@ -17,7 +17,7 @@ def _number(value, name, minimum=0, nullable=False):
     return float(value)
 
 
-def _polygon(value, name, rectangle=False):
+def _polygon(value, name, rectangle=False, *, cancel=None):
     if not isinstance(value, list) or len(value) < 3 or (rectangle and len(value) != 4):
         raise ValueError(f"{name} must contain {'four' if rectangle else 'at least three'} cyclic points")
     p = []
@@ -28,6 +28,8 @@ def _polygon(value, name, rectangle=False):
     if len(set(tuple(v) for v in p)) != len(p) or abs(g.area(p)) <= g.EPS:
         raise ValueError(f"{name} must have distinct vertices and nonzero area")
     for i, (a, b) in enumerate(g.edges(p)):
+        if cancel is not None and cancel.is_set():
+            return None
         for j, (c, d) in enumerate(g.edges(p)):
             if j > i and j not in {(i + 1) % len(p), (i - 1) % len(p)} and g.segment_hit(a, b, c, d) is not None:
                 raise ValueError(f"{name} must be simple and cyclic (no crossed edges)")
@@ -73,8 +75,10 @@ def validate_unit_profile(unit, state, name):
             raise ValueError(f"{name}.state.{field} must be boolean or null")
 
 
-def validate_scene(scene):
-    """Return a detached, normalized scene; null metadata stays unknown."""
+def validate_scene(scene, *, cancel=None):
+    """Return a detached, normalized scene, or None if cancelled."""
+    if cancel is not None and cancel.is_set():
+        return None
     if not isinstance(scene, dict) or scene.get('ruleset') != 'kow4-mini':
         raise ValueError("scene.ruleset must be 'kow4-mini'")
     result = copy.deepcopy(scene)
@@ -96,6 +100,8 @@ def validate_scene(scene):
     if not isinstance(warnings, list) or any(not isinstance(v, str) for v in warnings):
         raise ValueError("warnings must be a list of strings")
     for unit in result['units']:
+        if cancel is not None and cancel.is_set():
+            return None
         name = unit['unit_id']
         unit['corners_mm'] = _polygon(unit.get('corners_mm'), name + '.corners_mm', rectangle=True)
         edge = unit.setdefault('front_edge', None)
@@ -104,7 +110,9 @@ def validate_scene(scene):
         validate_unit_profile(unit, unit.setdefault('state', {}), name)
     for terrain in result['terrain']:
         name = terrain['terrain_id']
-        terrain['polygon_mm'] = _polygon(terrain.get('polygon_mm'), name + '.polygon_mm')
+        terrain['polygon_mm'] = _polygon(terrain.get('polygon_mm'), name + '.polygon_mm', cancel=cancel)
+        if terrain['polygon_mm'] is None:
+            return None
         if terrain.get('kind') not in ('blocking', 'difficult', 'obstacle', 'hill', 'decorative'):
             raise ValueError(f"{name}.kind is invalid")
         height = _number(terrain.get('height'), name + '.height', nullable=True)

@@ -21,6 +21,7 @@ class MatchBridge(QObject):
     catalogProgressChanged = Signal()
     badgesChanged = Signal()
     consoleChanged = Signal()
+    movePreviewChanged = Signal()
 
     def __init__(self, match, parent=None):
         super().__init__(parent)
@@ -47,6 +48,9 @@ class MatchBridge(QObject):
         self._feedback = None
         self._view = {}
         self._console = {}
+        self._move_cursor = self._preview_key = None
+        self._move_preview = {}
+        self.changed.connect(self._sync_move_preview)
         root = Path(__file__).resolve().parents[2]
         self._inputs_folder = QUrl.fromLocalFile(str(root / "inputs")).toString()
         self._archives_folder = QUrl.fromLocalFile(str(root / "outputs/sam3_registration")).toString()
@@ -82,6 +86,37 @@ class MatchBridge(QObject):
     @Property("QVariantMap", notify=consoleChanged)
     def console(self):
         return self._console
+
+    @Property("QVariantMap", notify=movePreviewChanged)
+    def movePreview(self):
+        return self._move_preview
+
+    def _sync_move_preview(self):
+        state = self._snapshot
+        if (self._closed or self.offline or self.live.tool != "move" or self.live.facing is None
+                or self.flow.kind(state) != "live" or state.stage != "playback"):
+            self._move_cursor = None
+        queries = self.match.geometry
+        key = None
+        if self._move_cursor is not None and queries.result_current(state):
+            key = (self._move_cursor, id(queries.result_request), id(queries.result), queries.epoch)
+        if key == self._preview_key:
+            return
+        self._preview_key = key
+        preview = self.live.move_preview(state, *self._move_cursor) if key else {}
+        if preview != self._move_preview:
+            self._move_preview = preview
+            self.movePreviewChanged.emit()
+
+    @Slot(float, float)
+    def hoverMove(self, x, y):
+        self._move_cursor = (x, y)
+        self._sync_move_preview()
+
+    @Slot()
+    def clearMoveHover(self):
+        self._move_cursor = None
+        self._sync_move_preview()
 
     @Property("QVariantList", notify=catalogChanged)
     def catalogA(self):
@@ -930,6 +965,7 @@ class MatchBridge(QObject):
         if self._closed:
             return
         self._closed = True
+        self.clearMoveHover()
         self.timer.stop()
         self.renderer.close()
         self.match.close()

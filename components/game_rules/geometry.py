@@ -113,12 +113,14 @@ def convex_overlap(a, b):
     return True
 
 
-def triangles(poly):
+def triangles(poly, *, cancel=None):
     """Ear clipping of an already validated simple polygon (either winding)."""
     remaining = list(poly if area(poly) > 0 else poly[::-1])
     result = []
     while len(remaining) > 3:
         for i in range(len(remaining)):
+            if cancel is not None and cancel.is_set():
+                return None
             tri = [remaining[i - 1], remaining[i], remaining[(i + 1) % len(remaining)]]
             if cross(sub(tri[1], tri[0]), sub(tri[2], tri[1])) <= EPS:
                 continue
@@ -136,7 +138,7 @@ def triangles(poly):
             else:
                 raise ValueError("Terrain polygon could not be triangulated")
     result.append(remaining)
-    return result
+    return None if cancel is not None and cancel.is_set() else result
 
 
 def front_frame(corners, edge):
@@ -170,3 +172,70 @@ def front_arc_clip(poly, corners, edge):
         if not result:
             break
     return result
+
+
+def projection(poly, axis):
+    values = [dot(point, axis) for point in poly]
+    return min(values), max(values)
+
+
+def sat_axes(poly):
+    """Unit edge normals with projections, reusable across translations."""
+    for a, b in edges(poly):
+        x, y = sub(b, a)
+        length = math.hypot(x, y)
+        axis = -y / length, x / length
+        yield axis, projection(poly, axis)
+
+
+def sweep_slabs(obstacle, fixed_axes, offsets, moving_axes, direction):
+    """Minkowski obstacle slabs in centre coordinates for one heading."""
+    for axis, (lo, hi) in fixed_axes:
+        left, right = projection(offsets, axis)
+        yield axis, lo - right, hi - left, dot(axis, direction)
+    for axis, (left, right) in moving_axes:
+        lo, hi = projection(obstacle, axis)
+        yield axis, lo - right, hi - left, dot(axis, direction)
+
+
+def overlap_interval(slabs, origin):
+    """Intersect open SAT intervals. Keep exact contacts, even at t=0."""
+    enter, leave = -math.inf, math.inf
+    for axis, low, high, velocity in slabs:
+        start = dot(origin, axis)
+        if abs(velocity) < 1e-14:
+            if start <= low + EPS or start >= high - EPS:
+                return None
+            continue
+        # Snap numerical contact to zero without padding a physical footprint.
+        a, b = low - start, high - start
+        if abs(a) <= EPS:
+            a = 0.0
+        if abs(b) <= EPS:
+            b = 0.0
+        if velocity < 0:
+            a, b = b, a
+        enter = max(enter, a / velocity)
+        leave = min(leave, b / velocity)
+        if enter >= leave:
+            return None
+    return enter, leave
+
+
+def landing_intervals(limit, exclusions):
+    """[0, limit] minus open intervals. Never clip exclusions before subtraction."""
+    cursor = 0.0
+    for start, end in sorted(exclusions):
+        if end <= cursor or start >= limit or start >= end:
+            continue
+        # Unit ray speed bounds the normal penetration by the distance
+        # discrepancy. Preserve coincident contacts without expanding spans.
+        if start >= cursor:
+            yield cursor, start
+        elif cursor < limit and cursor - start <= EPS:
+            yield cursor, cursor
+        if end - limit > EPS:
+            return
+        # A later exclusion may still cover this terminal contact.
+        cursor = min(end, limit)
+    yield cursor, limit

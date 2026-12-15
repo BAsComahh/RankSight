@@ -4,6 +4,7 @@ import QtQuick.Controls
 
 ComboBox {
     id: control
+    property bool openUpward: false
     implicitHeight: 32
 
     delegate: ItemDelegate {
@@ -85,7 +86,7 @@ ComboBox {
     }
 
     popup: Popup {
-        y: control.height + 3
+        y: control.openUpward ? -height - 3 : control.height + 3
         width: control.width
         implicitHeight: Math.min(220, contentItem.implicitHeight + 8)
         padding: 4

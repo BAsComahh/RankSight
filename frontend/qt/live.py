@@ -8,6 +8,7 @@ from .profile_form import combat_stats
 
 from application.geometry import resolve_facing_edge
 from frontend.presentation import unit_removed
+from components.game_rules import SpanBatch
 from components.homography import transform_points
 from components.registration.rule_state import edge_headings, effective_tray, inverse_projection
 
@@ -44,6 +45,88 @@ def _place_facing_arrow(point, placed, margin, viewport):
                key=lambda candidate: np.linalg.norm(candidate - point), default=point)
 
 
+class _MoveIndex:
+    """Vectorized nearest legal centre on each ray, built once per result."""
+
+    def __init__(self, result):
+        self.result = result
+        corners = np.asarray(result["origin_corners_mm"])
+        self.origin = np.asarray(result["origin_center_mm"])
+        self.offsets = corners - self.origin
+        self.depth = np.linalg.norm(corners[result["front_edge"]] - corners[(result["front_edge"] - 1) % 4])
+        self.width = 2 * result["half_width_mm"]
+        self.size = max(self.width, self.depth)
+        spans = result["spans"]
+        if isinstance(spans, SpanBatch):
+            self.start, self.end = spans.start_mm, spans.end_mm
+            self.direction, self.headings = spans.travel_dir, spans.heading_deg
+            self.length = spans.e_mm - spans.s_mm
+            self.base = spans.base_distance_mm + spans.s_mm
+            previous = np.array([sum(bool(w[3]) for w in path) for path in spans.pre_prefixes], dtype=np.int32)
+            self.pivots = previous[spans.pre_prefix_ids] + (spans.pivot_deg != 0)
+        else:
+            self.start = np.array([p["start_mm"] for p in spans])
+            self.end = np.array([p["end_mm"] for p in spans])
+            self.direction = np.array([p["travel_dir"] for p in spans])
+            self.length = np.array([p["e_mm"] - p["s_mm"] for p in spans])
+            self.base = np.array([p["base_distance_mm"] + p["s_mm"] for p in spans])
+            self.pivots = np.array([sum(bool(w["pivot_deg"]) for w in p["path_prefix"]) for p in spans])
+            self.headings = np.array([p["heading_deg"] for p in spans])
+        theta = np.deg2rad(self.headings)
+        self.forward = np.column_stack((np.cos(theta), np.sin(theta)))
+
+    def lookup(self, cursor, inverse, size):
+        result = self.result
+        spans = result["spans"]
+        if not len(spans):
+            return {}
+        if result["order"] == "change_facing":
+            delta = cursor - self.origin
+            radius = np.linalg.norm(delta)
+            if radius > max(90, 1.5 * self.size):
+                return {}
+            heading = (result["origin_heading_deg"] if radius < 10
+                       else np.degrees(np.arctan2(delta[1], delta[0])))
+            i = np.argmin(np.abs((self.headings - heading + 180) % 360 - 180))
+            center, distance = self.origin, 0.
+        else:
+            along = np.einsum("ij,ij->i", cursor - self.start, self.direction).clip(0, self.length)
+            centers = self.start + self.direction * along[:, None]
+            delta = cursor - centers
+            longitudinal = np.einsum("ij,ij->i", delta, self.forward)
+            lateral = delta[:, 1] * self.forward[:, 0] - delta[:, 0] * self.forward[:, 1]
+            inside = (np.abs(longitudinal) <= self.depth/2 + 1e-7) & (np.abs(lateral) <= self.width/2 + 1e-7)
+            squared = np.einsum("ij,ij->i", delta, delta)
+            distances = self.base + along
+            # lexsort is stable, so the span index breaks exact ties.
+            i = np.lexsort((self.pivots, distances.round(9), squared.round(9), ~inside))[0]
+            if not inside[i] and squared[i] > max(60, .75 * self.size)**2:
+                return {}
+            center = self.end[i] if along[i] == self.length[i] else centers[i]
+            distance = distances[i]
+
+        angle = np.deg2rad(self.headings[i] - result["origin_heading_deg"])
+        c, s = np.cos(angle), np.sin(angle)
+        corners = center + self.offsets @ [[c, s], [-s, c]]
+        edge = result["front_edge"]
+        front = (corners[edge] + corners[(edge + 1) % 4]) / 2
+        tip = front + self.forward[i] * 18
+        prefix = spans.path_prefix(i) if isinstance(spans, SpanBatch) else spans[i]["path_prefix"]
+        pivots = [j for j, p in enumerate(prefix) if p["pivot_deg"]]
+        turns = ", ".join(f'{prefix[j]["pivot_deg"]:+g}°' for j in pivots)
+        label = f"{distance/25.4:.1f} in"
+        if result["order"] == "change_facing":
+            label = "Turn " + (turns or "0°")
+        elif result["order"] == "halt":
+            label = "Halt"
+        elif pivots:
+            label += f" · {len(pivots)} pivot{'s' if len(pivots) > 1 else ''} ({turns})"
+        points = [*corners, front, tip, *(w["center_mm"] for w in prefix), center]
+        xy = (transform_points(points, inverse) / size).clip(0., 1.).tolist()
+        return dict(corners=xy[:4], front=[xy[edge], xy[(edge+1) % 4]], direction=xy[4:6],
+                    path=xy[6:], pivots=pivots, label=label, center=xy[-1])
+
+
 class LiveSelection:
     def __init__(self, match):
         self.match = match
@@ -56,6 +139,7 @@ class LiveSelection:
         self.anchor = (0.5, 0.5)
         self.card_anchor = (0.35, 0.5)
         self.note = ""
+        self._move_index = None
         self._generation = None
         self._center_key = None
         self._center = None
@@ -98,6 +182,7 @@ class LiveSelection:
         self.match.geometry.clear()
 
     def _clear_facing(self):
+        self._move_index = None
         self.facing = None
         self._picker_epoch += 1
         self._pressed_token = None
@@ -255,7 +340,7 @@ class LiveSelection:
             self._generation = state.source_ref.generation
         if self.unit_id is not None and (self.unit_id not in state.units.units or unit_removed(state, self.unit_id)):
             self.clear()
-        if self.tool == "los":
+        if self.tool in ("los", "move"):
             unavailable = self.unavailable(state, self.unit_id)
             if unavailable and (self.facing is not None or self._arrow_tokens):
                 self._clear_facing()
@@ -268,8 +353,6 @@ class LiveSelection:
             self.match.geometry.clear()
         elif (self.tool == "distance" and self.target_id is not None and self.note
               and not self.unavailable(state, self.unit_id) and not self.unavailable(state, self.target_id)):
-            self.request(state)
-        elif self.tool == "move" and self.note and not self.unavailable(state, self.unit_id):
             self.request(state)
 
     @staticmethod
@@ -350,9 +433,9 @@ class LiveSelection:
         self._select(unit_id, state, (x / width, y / height))
 
     def _select(self, unit_id, state, anchor):
-        if self.tool == "los" and self.unit_id == unit_id:
+        if self.tool in ("los", "move") and self.unit_id == unit_id:
             return
-        if self.tool != "los":
+        if self.tool not in ("los", "move"):
             self.tool = "select"
         self.unit_id, self.target_id = unit_id, None
         self.anchor = anchor
@@ -369,6 +452,8 @@ class LiveSelection:
     def set_tool(self, tool, state):
         if state.stage != "playback" or tool not in ("distance", "los", "move"):
             return
+        if tool == "move":
+            self.order = "advance"
         self.tool, self.target_id = tool, None
         self._clear_facing()
         self.request(state)
@@ -383,7 +468,7 @@ class LiveSelection:
         if self.note or self.tool == "select":
             self.match.geometry.clear()
             return
-        if self.tool == "los" and self.facing is None:
+        if self.tool in ("los", "move") and self.facing is None:
             self.match.geometry.clear()
             return
         if self.tool == "distance":
@@ -395,7 +480,7 @@ class LiveSelection:
                 self.match.geometry.clear()
                 return
         ids = [self.unit_id] + ([self.target_id] if self.tool == "distance" else [])
-        kwargs = {"facing": self.facing} if self.tool == "los" else {}
+        kwargs = {"facing": self.facing} if self.tool in ("los", "move") else {}
         receipt = self.match.geometry.query(self.order if self.tool == "move" else self.tool,
                                             ids, state.observation_ref, state.current.view_revision, **kwargs)
         self.note = receipt.reason if receipt.status == "rejected" else ""
@@ -418,7 +503,7 @@ class LiveSelection:
 
     def set_facing(self, token, state):
         self.release_facing_token(token)
-        if state.stage != "playback" or self.tool != "los" or self.unavailable(state, self.unit_id):
+        if state.stage != "playback" or self.tool not in ("los", "move") or self.unavailable(state, self.unit_id):
             return False
         entry = self._arrow_tokens.get(token)
         if entry is None or entry[0] != (state.source_ref.generation, self.unit_id, self._picker_epoch):
@@ -503,18 +588,40 @@ class LiveSelection:
             return None
         return (self._center / np.asarray(state.current.frame.shape[1::-1])).tolist()
 
+    def move_preview(self, state, x, y):
+        queries = self.match.geometry
+        result = queries.result
+        if (self.tool != "move" or self.facing is None or getattr(self.match, "offline", False)
+                or state.stage != "playback" or state.mode != "live" or not queries.result_current(state)
+                or not result or result.get("mode") != "move" or result["status"] != "estimated"
+                or result["order"] != self.order or result["unit_id"] != self.unit_id or not result["spans"]):
+            return {}
+        size = np.asarray(state.current.frame.shape[1::-1])
+        if not (0 <= x < size[0] and 0 <= y < size[1]):
+            return {}
+        try:
+            matrix = queries.result_request["image_to_plane"]
+            inverse = inverse_projection(matrix)
+            cursor = transform_points([x, y], matrix)
+            if self._move_index is None or self._move_index.result is not result:
+                self._move_index = _MoveIndex(result)
+            return self._move_index.lookup(cursor, inverse, size)
+        except ValueError:
+            return {}
+
     def query_view(self, state):
         title = {"distance": "Distance", "los": "Line of sight", "move": "Movement preview"}.get(self.tool, "")
         reason = self.note or "Waiting for the current observation…"
         if not self.note and self.tool == "distance" and self.target_id is None:
             reason = "Click a second unit."
-        if not self.note and self.tool == "los" and self.facing is None:
+        if not self.note and self.tool in ("los", "move") and self.facing is None:
             reason = ("Click one of the 4 direction arrows around the unit to choose its facing." if self.unit_id
-                      else "Click a unit to choose an observer.")
+                      else "Click a unit to choose its facing.")
         result = self.match.geometry.result
         request = self.match.geometry.result_request
         current = result is not None and (request is None or self.match.geometry.result_current(state))
-        view = dict(title=title, status="unavailable" if self.tool in ("los", "distance") and self.note else "waiting",
+        view = dict(title=title, epoch=self.match.geometry.epoch,
+                    status="unavailable" if self.tool in ("los", "distance", "move") and self.note else "waiting",
                     metric="", reason=reason, warnings=[], observed="—", retained=False,
                     showDistance=False, labelX=0.5, labelY=0.5)
         if not current:
@@ -533,8 +640,22 @@ class LiveSelection:
                 else:
                     center = points.mean(axis=0) / np.asarray(state.current.frame.shape[1::-1])
                     view.update(showDistance=True, labelX=float(center[0]), labelY=float(center[1]))
-        elif self.tool == "move" and result.get("status") != "unavailable":
-            view["metric"] = f"{len(result.get('poses', ()))} sampled poses"
+        elif result.get("mode") == "move":
+            view["retained"] = bool(result["retained_units"])
+            if result["status"] == "estimated":
+                count = len(result["spans"])
+                metric = f'{result["max_reach_mm"]/25.4:.1f}" max · {count} spans'
+                if not count:
+                    metric = "No clear landing"
+                elif self.order == "change_facing":
+                    metric = f"{count} sampled headings"
+                elif self.order == "halt":
+                    metric = "Halt in place"
+                if view["retained"]:
+                    metric += " · occluded"
+                if not result["geometry_complete"]:
+                    metric += " · incomplete"
+                view["metric"] = metric
         elif result.get("mode") == "los_many" and result["status"] == "ok":
             self._summarize_los(view, result)
         if request is not None:
@@ -597,19 +718,18 @@ class LiveSelection:
                        else f"Distance · {self.unit_id} · Click a second unit · Esc cancels")
             if query["retained"]:
                 caption += " · occluded"
-        elif self.tool == "los":
-            heading = f"LOS · {self.unit_id}" if self.unit_id else "LOS"
-            if query["status"] == "ok":
+        elif self.tool in ("los", "move"):
+            title = "LOS" if self.tool == "los" else "Move"
+            heading = f"{title} · {self.unit_id}" if self.unit_id else title
+            if query["status"] in ("ok", "estimated"):
                 detail = query["metric"]
             elif query["status"] != "waiting" or self.facing is not None:
                 detail = query["reason"]
             elif self.unit_id:
                 detail = "Click a direction arrow · Esc cancels"
             else:
-                detail = "Click a unit to choose an observer · Esc cancels"
+                detail = "Click a unit · Esc cancels"
             caption = f"{heading} · {' '.join(detail.splitlines())}"
-        elif self.tool == "move":
-            caption = f"Move · {self.unit_id} · {dict(MOVE_ORDERS).get(self.order, self.order)} · Esc cancels"
         elif self.unit_id:
             caption = f"{self.unit_id} selected · D distance · L LOS · V move · Esc clears"
         else:
@@ -618,7 +738,7 @@ class LiveSelection:
                     side=side, name=name, classification=classification, pointsText=points_text,
                     statusTags=status_tags, stats=stats, rulesSummary=rules_summary,
                     tool=self.tool, order=self.order,
-                    facingArrows=self._facing_arrows(state, obj) if self.tool == "los" and not unavailable else [],
+                    facingArrows=self._facing_arrows(state, obj) if self.tool in ("los", "move") and not unavailable else [],
                     anchorX=self.anchor[0], anchorY=self.anchor[1],
                     cardX=self.card_anchor[0], cardY=self.card_anchor[1],
                     centerX=center[0] if center else 0,

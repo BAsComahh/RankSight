@@ -741,7 +741,9 @@ class BoardRenderer:
                            corners=(), points=(), flow=None):
         """Lightweight vector / corner / query overlay built only when interactive inputs change."""
         flow_key = flow.interactive_key(state) if flow is not None else None
-        has_fronts = bool(trays and state.current.prediction is not None and state.rules.fronts)
+        # Live tools own facing even before their first current result arrives.
+        has_fronts = bool(trays and state.current.prediction is not None and state.rules.fronts
+                          and not (state.stage == "playback" and queries is not None))
         has_query = (queries is not None and queries.result is not None and queries.result_request is not None
                      and queries.result_current(state))
         recovery_only = (state.stage == "playback" and flow_key is not None and flow_key[0] == "recovery"
@@ -752,6 +754,7 @@ class BoardRenderer:
             selected,
             target,
             trays,
+            has_fronts,
             (queries.epoch, id(queries.result)) if has_query else None,
             tuple(prompt["click_id"] for prompt in state.registration_prompts) if state.stage == "register" else (),
             repr(corners) if state.stage == "table" else None,

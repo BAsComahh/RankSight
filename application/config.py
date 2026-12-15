@@ -71,6 +71,26 @@ MOTION_PARAMETERS = dict(position_tolerance_mm=MOTION_POSITION_TOLERANCE_MM,
                          max_settle_gap_seconds=MOTION_MAX_SETTLE_GAP_SECONDS,
                          min_settle_samples=MOTION_MIN_SETTLE_SAMPLES)
 
+# Live Move sampling. Only deterministic counts limit the search.
+MOVE_STATION_STEP_MM = 12.7
+MOVE_ANGLE_STEP_DEG = 7.5
+MOVE_MIN_ANGLE_STEP_DEG = 3.75
+MOVE_DISCONTINUITY_DISTANCE_MM = 25.4
+MOVE_FRONTIER_CELL_MM = 25.4
+MOVE_FRONTIER_HEADING_BIN_DEG = 15.0
+MOVE_FRONTIER_ROUNDS = 1
+MOVE_MAX_SECOND_STATIONS = None
+MOVE_MAX_RAYS = None
+MOVE_REFINE_SECOND_PIVOT = True
+
+MOVE_PARAMETERS = dict(station_step_mm=MOVE_STATION_STEP_MM, angle_step_deg=MOVE_ANGLE_STEP_DEG,
+                       min_angle_step_deg=MOVE_MIN_ANGLE_STEP_DEG,
+                       discontinuity_distance_mm=MOVE_DISCONTINUITY_DISTANCE_MM,
+                       frontier_cell_mm=MOVE_FRONTIER_CELL_MM,
+                       frontier_heading_bin_deg=MOVE_FRONTIER_HEADING_BIN_DEG,
+                       frontier_rounds=MOVE_FRONTIER_ROUNDS, max_second_stations=MOVE_MAX_SECOND_STATIONS,
+                       max_rays=MOVE_MAX_RAYS, refine_second_pivot=MOVE_REFINE_SECOND_PIVOT)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "outputs/sam3_registration"
 DEFAULT_UNITS = PROJECT_ROOT / "inputs/units.video_estimate.json"

@@ -4,11 +4,26 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import math
+from numbers import Real
 from threading import Event
 
+from components.game_rules import ORDERS
 from components.homography import transform_points
 from components.registration.rule_state import edge_headings
+from .config import MOVE_PARAMETERS
 from .contracts import CommandReceipt, freeze
+
+
+def _finite_real(value):
+    if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value):
+        raise ValueError
+    return float(value)
+
+
+def _pair(value):
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError
+    return value
 
 
 def resolve_facing_edge(corners, facing, source_to_plane):
@@ -23,7 +38,7 @@ def resolve_facing_edge(corners, facing, source_to_plane):
     return min(range(4), key=lambda i: abs((headings[i] - angle + 180) % 360 - 180))
 
 
-def _query(scene, mode, unit_ids, *, front_edge=None, cancel=None):
+def _query(scene, mode, unit_ids, *, front_edge=None, cancel=None, move_parameters=()):
     from components.game_rules import line_of_sight, line_of_sight_many, measure_distance, reachable_poses
 
     if cancel is not None and cancel.is_set():
@@ -35,7 +50,12 @@ def _query(scene, mode, unit_ids, *, front_edge=None, cancel=None):
         if len(unit_ids) == 1:
             return line_of_sight_many(scene, unit_ids[0], front_edge=front_edge, cancel=cancel)
         return line_of_sight(scene, *unit_ids[:2])
-    return reachable_poses(scene, unit_ids[0], order=mode)
+    return reachable_poses(scene, unit_ids[0], order=mode, front_edge=front_edge, cancel=cancel,
+                           compact=True, **dict(move_parameters))
+
+
+def _worker(*args, **kwargs):
+    return freeze(_query(*args, **kwargs))
 
 
 def _scene_key(scene):
@@ -92,22 +112,27 @@ class GeometryQueries:
             return CommandReceipt("rejected", "Query requires the current accepted observation.")
         if getattr(session, "offline", False) and mode != "distance":
             return CommandReceipt("rejected", "Offline results support Distance only.")
+        if mode not in ("distance", "los", *ORDERS):
+            return CommandReceipt("rejected", "Unknown geometry query or movement order.")
+        if mode in ORDERS and len(unit_ids) != 1:
+            return CommandReceipt("rejected", "Move requires one unit.")
         if any(uid not in data.units.units for uid in unit_ids):
             return CommandReceipt("rejected", "A selected unit is no longer registered.")
         los_many = mode == "los" and len(unit_ids) == 1
-        if los_many:
+        if los_many or mode in ORDERS:
             try:
                 angle = facing.get("angle_deg")
                 ray = facing.get("source_ray")
-                angle = float(angle) if angle is not None else None
-                ray = tuple(tuple(float(v) for v in point) for point in ray) if ray is not None else None
-                invalid_angle = angle is not None and not math.isfinite(angle)
-                invalid_ray = ray is not None and (len(ray) != 2 or any(len(point) != 2 for point in ray) or
-                                                   ray[0] == ray[1] or not all(math.isfinite(v) for point in ray for v in point))
-                if (angle is None and ray is None) or invalid_angle or invalid_ray:
+                if angle is not None:
+                    angle = _finite_real(angle)
+                if ray is not None:
+                    ray = tuple(tuple(_finite_real(v) for v in _pair(point)) for point in _pair(ray))
+                    if ray[0] == ray[1]:
+                        raise ValueError
+                if angle is None and (ray is None or data.board.source_to_plane is None):
                     raise ValueError
             except (AttributeError, TypeError, ValueError, OverflowError):
-                return CommandReceipt("rejected", "Choose one of the four facing arrows for enemy LOS.")
+                return CommandReceipt("rejected", "Choose one of the four facing arrows.")
             facing = {"source_ray": ray, "angle_deg": angle}
         else:
             needed = 2 if mode in ("distance", "los") else 1
@@ -125,19 +150,28 @@ class GeometryQueries:
         if changed:
             self.invalidate()
         self._scope = scope
+        move_parameters = (tuple(sorted(MOVE_PARAMETERS.items()))
+                           if self._parameters and self._parameters[0] in ORDERS else ())
+        # A bool compares equal to 0/1 but has different sampler validation rules.
+        signature = tuple((name, type(value), value) for name, value in move_parameters)
+        if self._last_key is not None and self._last_key[-1] != signature:
+            self.invalidate()
+            changed = True
         if self._future is not None and self._future.done():
             future, self._future = self._future, None
             request = self._request
             if request["epoch"] == self.epoch and request["generation"] == session.generation:
                 try:
-                    self.result = freeze(future.result())
+                    result = future.result()
                 except Exception as error:
-                    self.result = freeze({"status": "unavailable", "reason": str(error)})
+                    result = freeze({"status": "unavailable", "reason": str(error)})
                 else:
-                    if self.result is not None:
-                        self._cache = self._pending_scene_key, self.result
-                self.result_request = freeze(request)
-                changed = True
+                    if result is not None:
+                        self._cache = self._pending_scene_key, result
+                if result is not None:
+                    self.result = result
+                    self.result_request = freeze(request)
+                    changed = True
         prediction = view.current.prediction
         metadata = (prediction or {}).get("geometry_metadata", view.current.prediction_metadata)
         if (prediction is None or metadata is None) and self.result is not None:
@@ -146,7 +180,8 @@ class GeometryQueries:
         if self._parameters is None or prediction is None or metadata is None:
             return changed
         mode, ids, facing = self._parameters
-        key = (self._parameters, view.current.geometry_revision, metadata["frame_index"], scope, self.epoch)
+        key = (self._parameters, view.current.geometry_revision, metadata["frame_index"], scope,
+               self.epoch, signature)
         if self._future is not None or key == self._last_key:
             return changed
         self._last_key = key
@@ -183,13 +218,14 @@ class GeometryQueries:
                     self.result = freeze({"status": "unavailable", "reason": str(error)})
             self.result_request = freeze(self._request)
             return True
-        self._pending_scene_key = mode, ids, front_edge, _scene_key(scene)
+        self._pending_scene_key = mode, ids, front_edge, _scene_key(scene), signature
         if self._cache is not None and self._cache[0] == self._pending_scene_key:
             self.result = self._cache[1]
             self.result_request = freeze(self._request)
             return True
         self._cancel_event = Event()
-        self._future = self._executor.submit(_query, scene, mode, ids, front_edge=front_edge, cancel=self._cancel_event)
+        self._future = self._executor.submit(_worker, scene, mode, ids, front_edge=front_edge,
+                                             cancel=self._cancel_event, move_parameters=move_parameters)
         return True
 
     def clear(self):

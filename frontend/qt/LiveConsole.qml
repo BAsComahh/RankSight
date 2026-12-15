@@ -7,15 +7,15 @@ Rectangle {
     id: panel
     objectName: "liveConsole"
     required property var viewData
-    property real drawerHeight: 176
-    readonly property bool drawerOpen: viewData.tool === "move"
-    readonly property bool slim: viewData.tool === "los" || viewData.tool === "distance"
+    readonly property bool move: viewData.tool === "move"
+    readonly property bool slim: move || viewData.tool === "los" || viewData.tool === "distance"
     readonly property bool detailsOpen: detailsPopup.visible
     readonly property var currentDetails: {
         const data = viewData
         const query = data.query
-        return { tool: data.tool, unit: data.unitId, target: data.targetId,
-                 heading: query.title + " · " + data.unitId + (data.targetId ? " → " + data.targetId : ""),
+        const order = move ? ui.moveOrders.find(o => o.id === data.order) : null
+        return { tool: data.tool, order: data.order, queryEpoch: query.epoch, unit: data.unitId, target: data.targetId,
+                 heading: (order ? "Move · " + order.label : query.title) + " · " + data.unitId + (data.targetId ? " → " + data.targetId : ""),
                  status: query.status || "waiting", observed: query.observed,
                  text: [query.metric, query.reason, ...query.warnings].filter(Boolean).join("\n") }
     }
@@ -37,31 +37,11 @@ Rectangle {
     onVisibleChanged: if (!visible) detailsPopup.close()
 
     readonly property string queryStatus: currentDetails.status
-    readonly property string queryHeading: currentDetails.heading
-    readonly property color statusColor: {
-        if (queryStatus === "ok" || queryStatus === "clear") return Theme.success
-        if (queryStatus === "blocked" || queryStatus === "unavailable") return Theme.modeRecovery
-        if (queryStatus === "uncertain") return Theme.warning
-        return Theme.selection
-    }
-    readonly property color statusBg: {
-        if (queryStatus === "ok" || queryStatus === "clear") return Theme.successSoft
-        if (queryStatus === "blocked" || queryStatus === "unavailable") return Theme.dangerSoft
-        if (queryStatus === "uncertain") return Theme.warningSoft
-        return Theme.accentSoft
-    }
-    readonly property color statusBorder: {
-        if (queryStatus === "ok" || queryStatus === "clear") return Theme.successBorder
-        if (queryStatus === "blocked" || queryStatus === "unavailable") return Theme.dangerBorder
-        if (queryStatus === "uncertain") return Theme.warningBorder
-        return Theme.accentBorder
-    }
-
     color: Theme.bgSurface
     radius: Theme.radiusLg
     border.color: Theme.border
     clip: true
-    implicitHeight: bar.implicitHeight + (drawerOpen ? drawerHeight : 0)
+    implicitHeight: bar.implicitHeight
 
     ColumnLayout {
         anchors.fill: parent
@@ -95,16 +75,18 @@ Rectangle {
                     objectName: "liveConsoleCaption"
                     text: panel.viewData.caption
                           + (panel.viewData.tool === "distance" && panel.viewData.query.reason ? " · " + panel.viewData.query.reason
-                             : panel.viewData.tool !== "los" && panel.viewData.selected && !panel.viewData.canQuery
+                             : !panel.slim && panel.viewData.selected && !panel.viewData.canQuery
                                ? " · " + panel.viewData.queryBlock : "")
                     color: (panel.viewData.selected && !panel.viewData.canQuery)
                            || (panel.viewData.tool === "los" && panel.queryStatus !== "ok" && panel.queryStatus !== "waiting")
                            ? Theme.warning : Theme.inkSecondary
+                    font.family: Theme.fontBody
                     font.pixelSize: Theme.textSm
                     textFormat: Text.PlainText
-                    maximumLineCount: panel.slim ? 1 : 2147483647
+                    Layout.minimumWidth: 0
+                    maximumLineCount: 1
                     wrapMode: panel.slim ? Text.NoWrap : Text.WordWrap
-                    elide: panel.slim ? Text.ElideRight : Text.ElideNone
+                    elide: Text.ElideRight
                     Layout.fillWidth: true
 
                     HoverHandler { id: captionHover }
@@ -133,6 +115,16 @@ Rectangle {
                     }
                 }
 
+                ConsoleComboBox {
+                    objectName: "moveOrderCombo"
+                    visible: panel.move
+                    Layout.preferredWidth: 150
+                    implicitHeight: 28
+                    openUpward: true
+                    model: ui.moveOrders.map(o => o.label)
+                    currentIndex: ui.moveOrders.findIndex(o => o.id === panel.viewData.order)
+                    onActivated: index => ui.moveOrder(ui.moveOrders[index].id)
+                }
                 ConsoleButton {
                     id: detailsButton
                     objectName: "losDetailsButton"
@@ -144,7 +136,7 @@ Rectangle {
                     onClicked: panel.detailsOpen ? detailsPopup.close() : detailsPopup.open()
                 }
                 ConsoleButton {
-                    objectName: panel.viewData.tool === "los" ? "doneLos" : "doneDistance"
+                    objectName: panel.move ? "doneMove" : panel.viewData.tool === "los" ? "doneLos" : "doneDistance"
                     text: "Done"
                     implicitHeight: 28
                     visible: panel.slim
@@ -166,121 +158,6 @@ Rectangle {
                 }
             }
         }
-
-        Rectangle {
-            visible: panel.drawerOpen
-            Layout.fillWidth: true
-            Layout.preferredHeight: panel.drawerHeight
-            color: Theme.bgSurface
-
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
-            Rectangle { width: 4; height: parent.height; color: panel.statusColor }
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 14
-                anchors.topMargin: 12
-                anchors.bottomMargin: 12
-                spacing: 8
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Text {
-                            text: panel.queryHeading
-                            color: Theme.ink
-                            font.family: Theme.fontDisplay
-                            font.pixelSize: Theme.textLg
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
-                        }
-                        Rectangle {
-                            implicitWidth: statusLabel.implicitWidth + 14
-                            implicitHeight: 22
-                            radius: height / 2
-                            color: panel.statusBg
-                            border.color: panel.statusBorder
-                            Text {
-                                id: statusLabel
-                                anchors.centerIn: parent
-                                text: panel.queryStatus.toUpperCase()
-                                color: panel.statusColor
-                                font.family: Theme.fontMono
-                                font.pixelSize: Theme.textXs
-                                font.weight: Font.DemiBold
-                            }
-                        }
-                        Text {
-                            text: "Observed " + panel.viewData.query.observed
-                            color: Theme.inkMuted
-                            font.family: Theme.fontMono
-                            font.pixelSize: Theme.textXs
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    Text {
-                        objectName: "queryMetric"
-                        visible: panel.viewData.query.metric.length > 0
-                        text: panel.viewData.query.metric
-                        color: Theme.selection
-                        font.family: Theme.fontDisplay
-                        font.pixelSize: panel.width < 950 ? Theme.textLg : Theme.textXl
-                        font.weight: Font.DemiBold
-                    }
-
-                    ConsoleButton {
-                        objectName: "doneTool"
-                        text: "Done"
-                        implicitHeight: 30
-                        onClicked: ui.doneTool()
-                    }
-                }
-
-                Flow {
-                    visible: panel.viewData.tool === "move"
-                    Layout.fillWidth: true
-                    spacing: 6
-                    Repeater {
-                        model: ui.moveOrders
-                        ConsoleButton {
-                            required property var modelData
-                            objectName: "order_" + modelData.id
-                            text: modelData.label
-                            implicitHeight: 28
-                            cornerRadius: Theme.radiusSm
-                            primary: panel.viewData.order === modelData.id
-                            onClicked: ui.moveOrder(modelData.id)
-                        }
-                    }
-                }
-
-                ScrollView {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                    TextArea {
-                        objectName: "queryExplanation"
-                        text: panel.viewData.query.reason
-                              + (panel.viewData.query.warnings.length ? "\n" + panel.viewData.query.warnings.join("\n") : "")
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextEdit.Wrap
-                        color: Theme.inkSecondary
-                        font.family: Theme.fontBody
-                        font.pixelSize: Theme.textSm
-                        padding: 0
-                        background: null
-                    }
-                }
-            }
-        }
     }
 
     Popup {
@@ -289,9 +166,14 @@ Rectangle {
         property var snapshot: null
         function refresh(next) {
             if (snapshot && (snapshot.tool !== next.tool || snapshot.unit !== next.unit
-                             || snapshot.target !== next.target)) {
-                close()
-                return
+                             || snapshot.target !== next.target || snapshot.order !== next.order
+                             || snapshot.queryEpoch !== next.queryEpoch)) {
+                snapshot = null
+                detailScroll.contentItem.contentY = 0
+                if (!panel.slim) {
+                    close()
+                    return
+                }
             }
             if (snapshot && next.status === "waiting" && snapshot.status !== "unavailable")
                 return
@@ -328,6 +210,8 @@ Rectangle {
                 Layout.fillWidth: true
                 Text {
                     text: detailsPopup.snapshot ? detailsPopup.snapshot.heading : ""
+                    Layout.minimumWidth: 0
+                    maximumLineCount: 1
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
                     elide: Text.ElideRight

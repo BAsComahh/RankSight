@@ -541,8 +541,29 @@ ApplicationWindow {
                             onHeightChanged: if (width > 0 && height > 0) ui.setViewportSize(width, height)
                             Component.onCompleted: if (width > 0 && height > 0) ui.setViewportSize(width, height)
 
+                            HoverHandler {
+                                id: moveHover
+                                enabled: window.live && window.flowKind === "live" && ui.console.tool === "move"
+                                         && ui.console.query.status === "estimated"
+                                onPointChanged: if (hovered && enabled)
+                                    ui.hoverMove(point.position.x / surface.scaleX, point.position.y / surface.scaleY)
+                                onHoveredChanged: {
+                                    if (hovered && enabled)
+                                        ui.hoverMove(point.position.x / surface.scaleX, point.position.y / surface.scaleY)
+                                    else if (enabled)
+                                        ui.clearMoveHover()
+                                }
+                                onEnabledChanged: {
+                                    if (!enabled) ui.clearMoveHover()
+                                    else if (boardPointer.containsMouse)
+                                        ui.hoverMove(boardPointer.mouseX / surface.scaleX, boardPointer.mouseY / surface.scaleY)
+                                }
+                            }
+
                             MouseArea {
                                 id: boardPointer
+                                // Keep the stationary pointer available across waiting ticks.
+                                hoverEnabled: ui.console.tool === "move"
                                 objectName: "boardPointer"
                                 property bool rectGesture: false
                                 property bool rectForRecovery: false
@@ -920,7 +941,6 @@ ApplicationWindow {
                 visible: window.liveConsoleNeeded
                 Layout.fillWidth: true
                 viewData: ui.console
-                drawerHeight: Math.min(186, Math.max(150, window.height * 0.22))
             }
         }
 
