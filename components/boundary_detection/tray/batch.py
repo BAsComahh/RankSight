@@ -9,7 +9,7 @@ import numpy as np
 from components.homography.geometry import transform_points
 from components.replay_frames import replay_frame_score
 from ..geometry import rectangle_corners
-from .detector import TrayConfig, fit_tray
+from .detector import TrayConfig, fit_tray, mask_accepted, rescore_reuse
 from .temporal import TrayStability, describe_mask
 
 
@@ -79,7 +79,7 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
                 sample = dict(describe_mask(mask), frame_index=source_frame, timestamp_seconds=source_time)
             initial = prior.get("corners_image") if prior is not None else None
             check = None
-            reuse, prior_iou = False, 0.0
+            reuse = False
             if reuse_stable and prior is not None and prior.get("fit_sample") is not None:
                 short_side = (np.linalg.norm(np.roll(initial, -1, axis=0) - initial, axis=1).min()
                               if initial is not None else min(prior["fit_sample"]["bbox"][2:]))
@@ -91,27 +91,32 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
                     check["failure_retry_due"] = retry_due
                 reuse = stable and not retry_due
                 if reuse and initial is not None:
-                    prior_iou, fill = replay_frame_score(mask, initial, mask.shape) or (0.0, 0.0)
-                    check.update(tray_mask_iou=prior_iou, tray_mask_fill=fill)
-                    reuse = prior_iou >= config.min_mask_iou and fill > config.min_mask_fill
-            if (initial is not None and size[0] != size[1] and prior_iou <= 1 - MIN_QUARTER_TURN_IOU_GAIN
-                    and _prefers_perpendicular(mask, (sample or describe_mask(mask))["centroid"],
-                                               initial, size, mapping, config, prior_iou)):
-                initial, reuse = None, False
-                if check is not None:
-                    check.update(direct_full=True, quarter_turn_refit=True)
+                    scores = rescore_reuse(frame, mask, size, mapping, initial, config)
+                    if scores is not None:
+                        check.update(tray_mask_iou=scores["mask_iou"], tray_mask_fill=scores["mask_fill"])
+                    reuse = scores is not None and mask_accepted(scores, config)
+            if initial is not None and size[0] != size[1]:
+                # Compare all three orientations on the same original image raster.
+                prior_iou, _ = replay_frame_score(mask, initial, mask.shape) or (0.0, 0.0)
+                if (prior_iou <= 1 - MIN_QUARTER_TURN_IOU_GAIN
+                        and _prefers_perpendicular(mask, (sample or describe_mask(mask))["centroid"],
+                                                   initial, size, mapping, config, prior_iou)):
+                    initial, reuse = None, False
+                    if check is not None:
+                        check.update(direct_full=True, quarter_turn_refit=True)
             if reuse:
                 prior = {key: value for key, value in prior.items() if key != "area_prune_reason"}
                 if initial is not None:
                     tray = deepcopy(prior)
-                    tray.update(method="stable_reuse", fit_method=prior.get("fit_method", prior["method"]),
+                    tray.update(scores, method="stable_reuse", acceptance="mask_fill",
+                                fit_method=prior.get("fit_method", prior["method"]),
                                 observation_frame_index=source_frame, reuse_check=check)
                     trays[object_id] = tray
                 else:
                     errors[object_id] = "Tray fit waits for mask change or retry time after failure"
                 if attempts is not None:
-                    attempts[object_id] = dict(prior, observation_frame_index=source_frame, reuse_check=check,
-                                               attempted=False, seconds=perf_counter() - started)
+                    attempts[object_id] = dict(trays.get(object_id, prior), observation_frame_index=source_frame,
+                                               reuse_check=check, attempted=False, seconds=perf_counter() - started)
                 continue
             if initial is not None and check is not None:
                 centers = np.asarray([prior["fit_sample"]["centroid"], sample["centroid"]])

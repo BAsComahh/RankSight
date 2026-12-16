@@ -12,8 +12,9 @@ class SceneEditing:
         self._data = session.data
         self._replay = replay
 
-    def changed(self, *, refresh_inputs=True):
-        self._session.trays.invalidate()
+    def changed(self, *, refresh_inputs=True, invalidate_trays=True):
+        if invalidate_trays:
+            self._session.trays.invalidate()
         if refresh_inputs and self._session.registration_locked:
             self._data.record_history(kind="manual_state", source=self._session.source.metadata())
         self._session.mark_changed()
@@ -91,6 +92,8 @@ class SceneEditing:
     @command
     def update_unit_profile(self, unit_id, values, reference):
         self.validate(reference)
+        if self._replay.active:
+            raise ValueError("Return to Live before editing a unit profile.")
         unit = self._data.units.units.get(unit_id)
         if unit is None:
             raise ValueError("Unit is no longer registered.")
@@ -100,7 +103,7 @@ class SceneEditing:
         candidate = deepcopy(values)
         validate_unit_profile(candidate, candidate, unit_id)
         unit["attributes"].update({key: candidate[key] for key in values})
-        self.changed()
+        self.changed(invalidate_trays=False)
         return CommandReceipt("accepted")
 
     @command

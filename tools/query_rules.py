@@ -8,6 +8,7 @@ import sys
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from components.file_io import atomic_write_file
 from components.game_rules import line_of_sight, measure_distance, reachable_poses
 
 
@@ -23,6 +24,9 @@ def main(argv=None):
     if len(args.units) != expected:
         parser.error(f'{args.mode} requires {expected} unit ID(s)')
     try:
+        if args.output and (args.output.resolve() == args.scene.resolve()
+                            or args.output.exists() and args.output.samefile(args.scene)):
+            raise ValueError('--output must be different from the input scene')
         scene = json.loads(args.scene.read_text(encoding='utf-8-sig'))
         if args.mode == 'movement':
             result = reachable_poses(scene, args.units[0], args.order)
@@ -31,8 +35,7 @@ def main(argv=None):
             result = query(scene, *args.units)
         content = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
         if args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(content + '\n', encoding='utf-8')
+            atomic_write_file(args.output, lambda stream: stream.write(content + '\n'), mode='w', encoding='utf-8')
         if hasattr(sys.stdout, 'reconfigure'):
             sys.stdout.reconfigure(encoding='utf-8')
         print(content)

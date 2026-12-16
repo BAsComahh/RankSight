@@ -41,7 +41,7 @@ _SESSION = ("start", "registration_start_frame", "initial_frame", "prediction_ra
 _WORKER = ("tray_context", "last_diagnostics", "prompts")
 _POLICY = ("episodes", "_b08_failure_times", "sequences", "last_main", "_seq", "events")
 _CANDIDATE = ("prediction", "seed_frame", "seed_point", "seed_prompt_added",
-              "requires_continuity", "owner_releases")
+              "requires_continuity", "owner_releases", "scope")
 _HISTORY_STATE = ("metadata", "saved_sequence", "_frames", "_active_frames", "_calibrations")
 _REGISTRATION = ("clicks", "next_click_id", "unconfirmed", "_sam_masks", "_manual_masks", "_manual_edits")
 _TRAY_CORE = ("scope", "references", "last_intervention", "last_observation")
@@ -251,8 +251,12 @@ def _restore_models(worker, recovery, state, old_folder, folder):
     restore_tracker(worker.tracker, state["main"])
     candidates = []
     for fields, backend in state["candidates"]:
-        candidate = RecoveryCandidate()
-        _assign(candidate, fields, _CANDIDATE)
+        # Older drained checkpoints only contain offers from their active calibration.
+        scope = recovery._session.recovery.scope
+        if fields.get("scope", scope) != scope:
+            raise ValueError("Offline checkpoint candidate calibration mismatch")
+        candidate = RecoveryCandidate(scope)
+        _assign(candidate, {"scope": scope, **fields}, _CANDIDATE)
         candidate.backend = restore_tracker(worker.tracker.clone_detached(), backend)
         candidates.append(candidate)
     for record in state["records"].values():

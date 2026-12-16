@@ -586,7 +586,7 @@ class BoardImages(QQuickImageProvider):
 
 class BoardRenderer:
     def __init__(self):
-        self._overlay_key = self._in_flight_key = None
+        self._overlay_key = self._in_flight_key = self._display_intent = None
         self._pending_overlay = None
         self._future = None
         self._closed = False
@@ -602,7 +602,7 @@ class BoardRenderer:
         if self._closed:
             return
         self._closed = True
-        self._pending_overlay = None
+        self.suspend_overlay()
         if self._future is not None:
             self._future.cancel()
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -613,8 +613,7 @@ class BoardRenderer:
         return (
             state.source_ref.generation,
             state.current.overlay_epoch,
-            state.current.view_revision,
-            selected if state.stage == "register" else None,
+            selected,
             selected_terrain if state.stage == "register" else "",
             size,
             state.stage,
@@ -631,7 +630,12 @@ class BoardRenderer:
                   for object_id, unit_id in sorted(state.units.bindings.items())),
             state.registration_unconfirmed if state.stage == "register" else (),
             tuple(prompt["click_id"] for prompt in state.registration_prompts) if state.stage == "register" else (),
+            state.current.view_revision,
         )
+
+    @property
+    def overlay_ready(self):
+        return self._future is not None and self._future.done()
 
     def _start_pending(self):
         if self._closed or self._future is not None or self._pending_overlay is None:
@@ -664,17 +668,23 @@ class BoardRenderer:
     def sync_overlay(self, state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="",
                      synchronous=False):
         """Return (updated, overlay_rgba_or_None); updates self.badges in lockstep."""
+        if self._closed:
+            return False, None
         key = self.overlay_key(
             state, selected=selected, masks=masks, trays=trays,
             labels=labels, terrain=terrain, selected_terrain=selected_terrain,
         )
+        # Only the observation revision may lag during continuous playback.
+        self._display_intent = key[:-1]
+        self._pending_overlay = None
         synchronous = (synchronous or not state.playing
                        or (self._overlay_key is not None and self._overlay_key[:2] != key[:2])
                        or (self._in_flight_key is not None and self._in_flight_key[:2] != key[:2]))
         if synchronous:
             # In-flight work predates the synchronous display state.
-            self._pending_overlay = self._in_flight_key = None
+            self._in_flight_key = None
         if key == self._overlay_key:
+            self._in_flight_key = None
             return False, None
         args = (state, state.current.frame.shape[1::-1], selected, masks, trays, labels, terrain, selected_terrain)
         if synchronous:
@@ -687,10 +697,10 @@ class BoardRenderer:
 
     def suspend_overlay(self):
         """Drop queued Live work while Replay owns the visible board."""
-        self._pending_overlay = self._in_flight_key = None
+        self._pending_overlay = self._in_flight_key = self._display_intent = None
 
     def poll_overlay(self, current_generation, overlay_epoch):
-        if self._future is None or not self._future.done():
+        if self._closed or not self.overlay_ready:
             return False, None
         future, self._future = self._future, None
         in_flight_key, self._in_flight_key = self._in_flight_key, None
@@ -699,10 +709,8 @@ class BoardRenderer:
         except Exception:
             self._start_pending()
             return False, None
-        if in_flight_key is None or key[:2] != (current_generation, overlay_epoch):
-            self._start_pending()
-            return False, None
-        if key == self._overlay_key:
+        if (key != in_flight_key or key[:-1] != self._display_intent
+                or key[:2] != (current_generation, overlay_epoch) or key == self._overlay_key):
             self._start_pending()
             return False, None
         self._overlay_key = key
@@ -738,12 +746,12 @@ class BoardRenderer:
             self._bounds_key = key
 
     def render_interactive(self, state, *, selected, target=None, queries=None, trays=True,
-                           corners=(), points=(), flow=None):
+                           corners=(), points=(), flow=None, temporary_facing=False):
         """Lightweight vector / corner / query overlay built only when interactive inputs change."""
         flow_key = flow.interactive_key(state) if flow is not None else None
         # Live tools own facing even before their first current result arrives.
         has_fronts = bool(trays and state.current.prediction is not None and state.rules.fronts
-                          and not (state.stage == "playback" and queries is not None))
+                          and not temporary_facing)
         has_query = (queries is not None and queries.result is not None and queries.result_request is not None
                      and queries.result_current(state))
         recovery_only = (state.stage == "playback" and flow_key is not None and flow_key[0] == "recovery"

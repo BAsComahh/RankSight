@@ -11,7 +11,7 @@ from components.game_rules import ORDERS
 from components.homography import transform_points
 from components.registration.rule_state import edge_headings
 from .config import MOVE_PARAMETERS
-from .contracts import CommandReceipt, freeze
+from .contracts import CommandReceipt, FrameRef, freeze
 
 
 def _finite_real(value):
@@ -100,20 +100,30 @@ class GeometryQueries:
 
     def query(self, mode, unit_ids, reference, revision, *, facing=None):
         session, data = self._session, self._session.data
-        self._parameters = None
-        self._scope = (session.generation, data.board.calibration_version)
-        self.invalidate()
         if mode is None:
+            self.clear()
             return CommandReceipt("accepted")
         metadata = data.current.prediction_metadata
-        if (session.closed or reference is None or metadata is None or reference.generation != session.generation or
-                reference.calibration_version != data.board.calibration_version or
-                reference.frame_index != metadata["frame_index"] or revision != data.current.view_revision):
+        if (session.closed or metadata is None or not isinstance(reference, FrameRef)
+                or type(revision) is not int or revision != data.current.view_revision
+                or type(reference.generation) is not int or reference.generation != session.generation
+                or type(reference.calibration_version) is not int
+                or reference.calibration_version != data.board.calibration_version
+                or reference.calibration_version != metadata.get("calibration_version", 0)
+                or type(reference.frame_index) is not int or reference.frame_index != metadata["frame_index"]
+                or isinstance(reference.timestamp_seconds, bool) or not isinstance(reference.timestamp_seconds, Real)
+                or reference.timestamp_seconds != metadata["timestamp_seconds"]
+                or not isinstance(reference.source_size, tuple) or not all(type(n) is int for n in reference.source_size)
+                or reference.source_size != tuple(data.board.source_size)):
             return CommandReceipt("rejected", "Query requires the current accepted observation.")
+        if not isinstance(mode, str) or mode not in ("distance", "los", *ORDERS):
+            return CommandReceipt("rejected", "Unknown geometry query or movement order.")
         if getattr(session, "offline", False) and mode != "distance":
             return CommandReceipt("rejected", "Offline results support Distance only.")
-        if mode not in ("distance", "los", *ORDERS):
-            return CommandReceipt("rejected", "Unknown geometry query or movement order.")
+        if not isinstance(unit_ids, (list, tuple)) or not all(isinstance(uid, str) for uid in unit_ids):
+            return CommandReceipt("rejected", "Select registered unit IDs.")
+        if len(set(unit_ids)) != len(unit_ids):
+            return CommandReceipt("rejected", "Select distinct units.")
         if mode in ORDERS and len(unit_ids) != 1:
             return CommandReceipt("rejected", "Move requires one unit.")
         if any(uid not in data.units.units for uid in unit_ids):
@@ -138,7 +148,10 @@ class GeometryQueries:
             needed = 2 if mode in ("distance", "los") else 1
             if len(unit_ids) != needed:
                 return CommandReceipt("rejected", f"{mode}: click {needed} unit{'s' if needed > 1 else ''}.")
-            facing = None
+            if facing is not None:
+                return CommandReceipt("rejected", "This query does not take a temporary facing.")
+        self._scope = session.generation, data.board.calibration_version
+        self.invalidate()
         self._parameters = mode, tuple(unit_ids), facing
         return CommandReceipt("pending", request_id=self.epoch)
 

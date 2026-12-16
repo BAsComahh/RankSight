@@ -32,7 +32,37 @@ _ALIASES = {
 }
 _SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:mm\s*)?(?:[x×]\s*(\d+(?:\.\d+)?)\s*)?mm", re.I)
 _NOTE = re.compile(r"\b(?:base(?:\s+size)?|(?:unit\s+)?footprint)\s*[:=(]\s*(.*?)\)?$", re.I)
-_REVERSE_NOTE = re.compile(r"(?:mounted on (?:an? )?)?(\d.*?)\s+(?:square\s+)?base", re.I)
+_NOTE_START = re.compile(r"\b(?:base\s+size\b|(?:unit\s+)?footprint\b|base(?=\s*[:=(]))", re.I)
+_REVERSE_NOTE = re.compile(
+    r"\b(?:mounted on (?:an? )?)?((?:round\s+)?\d[^()]*?|round)\s+(?:square\s+)?base$", re.I)
+
+
+def split_base_notes(lines):
+    """A physical line ends a clause only outside a parenthesized qualifier."""
+    text = "\n".join(" ".join(raw.split()) for raw in lines)
+    cleaned, notes = [], []
+    start = depth = 0
+    for boundary in re.finditer(r"[,\n()]|\b(?:Special Rules|Traits):|\Z", text, re.I):
+        token = boundary[0]
+        if token == "(":
+            depth += 1
+            continue
+        if token == ")":
+            depth -= 1
+            continue
+        if depth and token:
+            continue
+        fragment = text[start:boundary.start()]
+        clause = fragment.strip().rstrip(".")
+        marker = _NOTE_START.search(clause) or _REVERSE_NOTE.search(clause)
+        if marker and clause[:marker.start()].count("(") == clause[:marker.start()].count(")"):
+            note = clause[marker.start():]
+            match = _NOTE.fullmatch(note) or _REVERSE_NOTE.fullmatch(note)
+            notes.append((note, match[1].strip() if match else None))
+            fragment = clause[:marker.start()]
+        cleaned.extend((fragment, token))
+        start = boundary.end()
+    return [line.strip() for line in "".join(cleaned).splitlines()], notes
 
 
 def infer_dimensions(classification, formation, details):
@@ -45,23 +75,18 @@ def infer_dimensions(classification, formation, details):
     evidence = {"classification": classification, "formation": formation}
     notes, sizes = [], set()
     invalid_note = False
-    for raw in details:
-        text = " ".join(raw.split())
-        for clause in re.split(r",|\b(?:Special Rules|Traits):\s*", text, flags=re.I):
-            clause = clause.strip().rstrip(".")
-            note = _NOTE.search(clause) or _REVERSE_NOTE.fullmatch(clause)
-            if note is None and not re.search(r"\b(?:base size|footprint)\b", clause, re.I):
-                continue
-            notes.append(note[0] if note else clause)
-            size = _SIZE.fullmatch(note[1].strip()) if note else None
-            if size is None:
-                invalid_note = True
-                continue
-            width, depth = float(size[1]), float(size[2] or size[1])
-            if not all(isfinite(value) and value > 0 for value in (width, depth)):
-                invalid_note = True
-                continue
-            sizes.add((width, depth))
+    _, declarations = split_base_notes(details)
+    for note, value in declarations:
+        notes.append(note)
+        size = _SIZE.fullmatch(value) if value else None
+        if size is None:
+            invalid_note = True
+            continue
+        width, depth = float(size[1]), float(size[2] or size[1])
+        if not all(isfinite(value) and value > 0 for value in (width, depth)):
+            invalid_note = True
+            continue
+        sizes.add((width, depth))
     value = None
     if notes:
         evidence.update(notes=notes, method="pdf_explicit")

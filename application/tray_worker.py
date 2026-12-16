@@ -118,6 +118,13 @@ class TrayWorker:
     def busy(self):
         return self.future is not None or self.pending is not None or self.awaiting is not None
 
+    def has_live_frame(self, generation, calibration_version, frame_index):
+        return any(batch is not None and batch["kind"] == "live_trays" and batch["tray_epoch"] == self.epoch
+                   and batch["generation"] == generation
+                   and batch["metadata"].get("calibration_version") == calibration_version
+                   and batch["metadata"]["frame_index"] == frame_index
+                   for batch in (self.request, self.pending))
+
     def invalidate(self, object_ids=None):
         if self.on_drop is not None:
             for request in (self.request, self.pending, self.awaiting):

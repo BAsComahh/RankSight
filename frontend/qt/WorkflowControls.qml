@@ -322,7 +322,9 @@ ColumnLayout {
                         implicitHeight: 32
                         visible: controls.kind === "recovery" && Boolean(flow.state.canConfirmTarget)
                         enabled: !flow.state.busy
-                        onClicked: flow.confirmTarget()
+                        property var pressInfo: ({})
+                        onPressed: pressInfo = flow.recoveryPress("confirm", flow.state.targetUnitId)
+                        onClicked: flow.releaseRecovery(pressInfo)
                     }
                     ConsoleButton {
                         text: "Correct"
@@ -330,14 +332,18 @@ ColumnLayout {
                         implicitHeight: 32
                         visible: controls.kind === "recovery" && flow.state.review
                         enabled: !flow.state.busy
-                        onClicked: flow.action("correct")
+                        property var pressInfo: ({})
+                        onPressed: pressInfo = flow.recoveryPress("correct", flow.state.reviewUnitId)
+                        onClicked: flow.releaseRecovery(pressInfo)
                     }
                     ConsoleButton {
                         text: "No / Search again"
                         implicitHeight: 32
                         visible: controls.kind === "recovery" && flow.state.review
                         enabled: !flow.state.busy
-                        onClicked: flow.action("reject")
+                        property var pressInfo: ({})
+                        onPressed: pressInfo = flow.recoveryPress("reject", flow.state.reviewUnitId)
+                        onClicked: flow.releaseRecovery(pressInfo)
                     }
                     ConsoleButton {
                         text: "Clear / Retry"

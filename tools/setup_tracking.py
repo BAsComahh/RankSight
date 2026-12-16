@@ -6,6 +6,7 @@ Run with the project's RankSight Python: python tools/setup_tracking.py --backen
 import argparse
 from datetime import datetime, timezone
 import hashlib
+from importlib import import_module
 import importlib.metadata as metadata
 import json
 from pathlib import Path
@@ -32,6 +33,18 @@ def versions(names):
         except metadata.PackageNotFoundError:
             result[name] = None
     return result
+
+
+def check_core_packages(installed):
+    missing = [name for name in PROTECTED if not installed.get(name)]
+    if missing:
+        raise RuntimeError("Missing core package versions: " + ", ".join(missing))
+    for name in PROTECTED:
+        try:
+            import_module(name.replace("-", "_"))
+        except Exception as error:
+            raise RuntimeError(f"Cannot import {name}: {error}") from error
+    return {"packages": PROTECTED}
 
 
 def checksum(path, algorithm="sha256"):
@@ -103,6 +116,7 @@ def main():
     attempt("optional_dependencies", install_dependencies)
     attempt("edgetam_snapshot", lambda: edgetam_snapshot(cache))
     report["versions_after"] = versions(PROTECTED)
+    attempt("core_packages", lambda: check_core_packages(report["versions_after"]))
     report["environment_versions_unchanged"] = report["versions_before"] == report["versions_after"]
     report["ready"] = report["environment_versions_unchanged"] and all(
         row["status"] == "ready" for row in report["steps"].values())

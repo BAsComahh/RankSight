@@ -8,7 +8,6 @@ import tomllib
 from .scale import image_short_side, percent_to_length
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = Path(__file__).with_name("config.toml")
 
 # Preserve the previously tuned table4 thresholds at its 512-pixel short side.
@@ -121,20 +120,3 @@ def initial_switches(args):
         if disabled is not None:
             switches[key] = not disabled
     return switches
-
-
-def add_switch_arguments(parser):
-    """Keep existing --no-* flags, with matching flags to override config off."""
-    for key, label in PIPELINE + CONSTRAINTS:
-        name = key.replace("_", "-")
-        # Preserve numeric/mode options already using these names.
-        enable_name = {"merge_angle": "check-merge-angle",
-                       "merge_distance": "check-merge-distance", "merge_gap": "check-merge-gap"}.get(key, name)
-        group = parser.add_mutually_exclusive_group()
-        group.add_argument(f"--{enable_name}", dest="no_" + key, action="store_false",
-                           default=None, help=f"Enable {label.lower()} (override config)")
-        aliases = [f"--no-{name}"]
-        if key == "repeat_merge":
-            aliases.append("--single-pass")
-        group.add_argument(*aliases, dest="no_" + key, action="store_true",
-                           default=None, help=f"Disable {label.lower()} (override config)")

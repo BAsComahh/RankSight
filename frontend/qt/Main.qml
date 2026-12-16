@@ -664,8 +664,7 @@ ApplicationWindow {
                                 onPositionChanged: drag => flow.hoverRecovery(drag.x / surface.scaleX, drag.y / surface.scaleY)
                                 onExited: flow.clearRecoveryHover()
                                 onDropped: drop => {
-                                    flow.dropUnit(drop.source.unitId, drop.x / surface.scaleX, drop.y / surface.scaleY,
-                                                  drop.source.candidateGeneration)
+                                    flow.dropUnit(drop.source.pressInfo, drop.x / surface.scaleX, drop.y / surface.scaleY)
                                     drop.acceptProposedAction()
                                 }
                             }
@@ -1125,6 +1124,18 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Tab"; enabled: s.editable && !window.terrainMode && !window.modalOpen
                  && (!window.activeFocusItem || window.activeFocusItem === window.contentItem || window.activeFocusItem === surface); onActivated: ui.setMode(s.mode === "Assign" ? "Points" : "Assign") }
+    Shortcut {
+        sequence: "R"
+        autoRepeat: false
+        enabled: !window.table && !s.offline && !window.modalOpen && !window.textInputActive
+        onActivated: resetDialog.open()
+    }
+    Shortcut {
+        sequence: "T"
+        autoRepeat: false
+        enabled: !window.table && !window.modalOpen && !window.textInputActive
+        onActivated: ui.setOverlay("trays", !s.trays)
+    }
     Shortcut { sequence: "O"; enabled: !window.table && !window.modalOpen && !window.textInputActive; onActivated: ui.toggleAllOverlays() }
     Shortcut {
         sequence: "Escape"

@@ -16,7 +16,7 @@ from components.replay import ReplayInputs
 from components.tracking.status import UnitTracking
 from components.video_io import VideoSource
 from .contracts import (command, FrameRef, MatchSnapshot, BoardSnapshot, CurrentSnapshot,
-                        RosterSnapshot, RulesSnapshot, TrackingSnapshot, freeze, freeze_fields)
+                        RosterSnapshot, RulesSnapshot, TrackingSnapshot, PixelCache, freeze, freeze_fields)
 from .geometry import GeometryQueries
 from .offline import MANIFEST, read_packed_sample, unpack_sample_masks, video_identity
 from .replay import Replay
@@ -62,6 +62,7 @@ class OfflineViewer:
         self._board = freeze_fields(board, BoardSnapshot)
         self._recovery = freeze(dict(active=False, busy=False, committing=False, candidate_generation=0,
                                      preview_revision=0, preview=None, review_unit_id=None, labels=(), note=""))
+        self._pixels = PixelCache()
         self._revision = 0
         self._slot = None
         self._video_frame_index = None
@@ -99,7 +100,7 @@ class OfflineViewer:
         return self._speed
 
     def _rectify(self, raw):
-        homography = self._board.homography
+        homography = self.data.board.homography
         return cv2.warpPerspective(raw, np.asarray(homography["matrix"]), homography["output_size"])
 
     def _grid_frame(self, seconds):
@@ -122,20 +123,22 @@ class OfflineViewer:
                 if (shape != (len(ids), *self.data.board.homography["output_size"][::-1])
                         or len(set(ids)) != len(ids) or any(type(obj) is not int or obj < 1 for obj in ids)
                         or bits.dtype != np.uint8 or bits.size != (int(np.prod(shape)) + 7) // 8):
-                    raise ValueError(f"Invalid offline masks in {path.name}")
+                    raise ValueError("Invalid offline masks")
                 masks = unpack_sample_masks(bits, shape).astype(bool)
+                metadata = row["metadata"]
+                if (metadata["frame_index"] != observation_index or
+                        metadata["calibration_version"] != self.data.board.calibration_version):
+                    raise ValueError("Offline frame/calibration mismatch")
+                prediction = dict(object_ids=ids, masks=masks,
+                                  trays={int(obj): tray for obj, tray in row["trays"].items()},
+                                  unavailable_ids=row["unavailable_ids"], inactive_ids=row["inactive_ids"],
+                                  geometry_metadata=metadata)
+                tracking = {uid: UnitTracking(**state) for uid, state in row["tracking"].items()}
+                fronts = {int(obj): state for obj, state in row["fronts"].items()}
             except BadZipFile as error:
                 raise ValueError(f"Cannot read offline sample {path.name}: damaged or truncated ZIP archive.") from error
-            metadata = row["metadata"]
-            if (metadata["frame_index"] != observation_index or
-                    metadata["calibration_version"] != self.data.board.calibration_version):
-                raise ValueError(f"Offline frame/calibration mismatch in {path.name}")
-            prediction = dict(object_ids=ids, masks=masks,
-                              trays={int(obj): tray for obj, tray in row["trays"].items()},
-                              unavailable_ids=row["unavailable_ids"], inactive_ids=row["inactive_ids"],
-                              geometry_metadata=metadata)
-            tracking = {uid: UnitTracking(**state) for uid, state in row["tracking"].items()}
-            fronts = {int(obj): state for obj, state in row["fronts"].items()}
+            except (EOFError, KeyError, OSError, TypeError, ValueError, AttributeError) as error:
+                raise ValueError(f"Cannot read offline sample {path.name}: {error}") from error
             if observation_index == self._video_frame_index:
                 observation_frame = current.frame
             else:
@@ -216,11 +219,12 @@ class OfflineViewer:
 
     def snapshot(self):
         current = self.data.current
-        key = (current.view_revision, self._video_frame_index, self._requested, self._playing,
+        scope = self.generation, self.data.board.calibration_version, self.closed
+        pixel_revision = self._pixels.update(scope, self._raw, current)
+        key = (current.view_revision, pixel_revision, self._video_frame_index, self._requested, self._playing,
                self._speed, self.replay.active, self.closed, self._playback_error)
         if key == self._snapshot_key:
             return self._snapshot
-        self._snapshot_key = key
         self._revision += 1
         metadata = current.prediction_metadata
         source_ref = FrameRef(self.generation, self._video_frame_index, self._video_frame_index / self.fps,
@@ -237,8 +241,8 @@ class OfflineViewer:
             note += f" · {self._playback_error}"
         self._snapshot = MatchSnapshot(
             revision=self._revision, stage="playback", mode="replay" if self.replay.active else "live",
-            source_ref=source_ref, source_image=freeze(self._raw), observation_ref=observation_ref, board=self._board,
-            current=freeze_fields(current, CurrentSnapshot),
+            source_ref=source_ref, source_image=freeze(self._raw, self._pixels), observation_ref=observation_ref, board=self._board,
+            current=freeze_fields(current, CurrentSnapshot, self._pixels),
             units=self._roster, rules=RulesSnapshot(freeze(self.data.rules.fronts), freeze(self.data.rules.terrain),
                                                    self.data.rules.track_facing),
             tracking=freeze({uid: freeze_fields(state, TrackingSnapshot)
@@ -247,7 +251,8 @@ class OfflineViewer:
             startup_ready=True, model_failed=False, tracker_name="edgetam",
             tracker_initialized=False, load_progress=None, inference_fps=1,
             history_warning=None, tray_status="ON" if current.prediction["trays"] else "NO FIT",
-            note=note, registration_prompts=(), recovery=self._recovery)
+            note=note, registration_prompts=(), recovery=self._recovery, closed=self.closed)
+        self._snapshot_key = key
         return self._snapshot
 
     def tick(self, now=None):

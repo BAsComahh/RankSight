@@ -113,6 +113,17 @@ class StaticUnitLedger:
         self.pending_validation.clear()
         self.scope = self.last_observation = None
 
+    def geometry_gap(self, in_flight):
+        """Retire all geometry. Only already dispatched, still valid masks may survive."""
+        valid = ()
+        if in_flight is not None:
+            epochs = in_flight.get("static_mask_epochs", in_flight.get("static_reuse_epochs")) or {}
+            valid = [obj for obj in in_flight.get("static_references") or () if self.matches_epoch(obj, epochs)]
+        self.clear()
+        if valid:
+            # Preserve the original geometry epochs. Subsequent identity edits invalidate both.
+            in_flight["static_mask_epochs"] = self.snapshot_epochs(valid)
+
     def retire_pending_batch(self, generation, calibration_version, frame_index, source_time, epochs=None):
         self.invalidate([obj for obj, token in self.pending_validation.items()
                          if token[:2] == (generation, calibration_version)

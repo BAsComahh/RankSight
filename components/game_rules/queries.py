@@ -14,10 +14,13 @@ def measure_distance(scene, a_id, b_id):
     a, b = find_unit(scene, a_id), find_unit(scene, b_id)
     p, q = g.closest_points(a['corners_mm'], b['corners_mm'])
     distance = math.dist(p, q)
-    retained = [unit['unit_id'] for unit in (a, b) if unit.get('tray_source') == 'retained']
+    retained = list(dict.fromkeys(unit['unit_id'] for unit in (a, b) if unit.get('tray_source') == 'retained'))
+    warnings = dict.fromkeys(scene['warnings'])
+    for uid in retained:
+        warnings[f'{uid}: using occluded (retained) tray position.'] = None
     return {'status': 'ok', 'distance_mm': distance, 'distance_in': distance / 25.4,
             'point_a_mm': p, 'point_b_mm': q, 'retained_units': retained,
-            'warnings': [f'{uid}: distance uses the occluded (retained) tray position.' for uid in retained]}
+            'warnings': list(warnings)}
 
 
 def _height(unit, scene, warnings, observer=False):
@@ -54,7 +57,8 @@ def line_of_sight(scene, a_id, b_id, samples=9):
     a, b = find_unit(scene, a_id), find_unit(scene, b_id)
     warnings = rule_warnings(scene, scene['units'])
     warnings.append('LOS searches finite front-edge/base-edge samples; a clear ray is a witness, unsuccessful sampling is inconclusive.')
-    result = {'status': 'unavailable', 'reason': '', 'warnings': warnings}
+    result = {'status': 'unavailable', 'reason': '', 'warnings': warnings,
+              'retained_units': [unit['unit_id'] for unit in scene['units'] if unit.get('tray_source') == 'retained']}
     if isinstance(samples, bool) or not isinstance(samples, int) or not 2 <= samples <= 101:
         raise ValueError('samples must be an integer from 2 to 101')
     if a_id == b_id:

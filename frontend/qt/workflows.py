@@ -356,7 +356,10 @@ class Workflows(QObject):
     @Slot(str)
     @Slot(str, str)
     def open(self, tool, unit_id=""):
-        if self.bridge.closed:
+        if self.bridge.closed or tool not in (
+                "terrain", "recover", "correct", "debug", "profile", "recalibrate", "replay"):
+            return
+        if unit_id and tool != "recover":
             return
         if self.bridge.offline:
             if tool == "replay":
@@ -380,9 +383,16 @@ class Workflows(QObject):
             return
         if tool in ("recover", "correct") and (not state.tracker_initialized or state.model_failed):
             return
-        if unit_id and (tool != "recover" or self.kind(state) != "live" or not can_recover_unit(state, unit_id)):
+        if tool == "correct":
+            tracking = state.tracking.get(self.bridge.live.unit_id)
+            if self.kind(state) != "live" or tracking is None or not tracking.active:
+                return
+        if unit_id and (self.kind(state) != "live" or not can_recover_unit(state, unit_id)):
             return
         if self.mode == "debug":
+            return
+        if tool == "recalibrate" and (state.pending_play or state.model_failed):
+            self.refresh(self.match.calibration.begin_recalibration())
             return
         if tool == "debug":
             if self.kind(state) != "live":
@@ -466,7 +476,12 @@ class Workflows(QObject):
         state = self.match.snapshot()
         if not state.registration_editable or (tool == "Click prompt" and not state.terrain_prompt.can_use_sam):
             return
-        self.match.scene_editing.terrain_clear_prompt()
+        receipt = self.match.scene_editing.terrain_clear_prompt()
+        if receipt.status == "rejected":
+            self.refresh(receipt)
+            return
+        self.points = []
+        self._set_form_error("")
         self.terrain_tool, self._terrain_form = tool, None
         self.refresh()
 
@@ -697,8 +712,11 @@ class Workflows(QObject):
                 self.mode = "live"
                 self.refresh(receipt)
             return
+        if action in ("refresh", "previous", "next") and not self.match.replay.active:
+            return
         if action == "undoTerrain":
-            self.refresh(self.match.scene_editing.undo_terrain())
+            if self.mode == "live" and self.match.snapshot().registration_editable:
+                self.refresh(self.match.scene_editing.undo_terrain())
         elif action == "cancel":
             state = self.match.snapshot()
             if state.recovery["committing"]:
@@ -718,16 +736,12 @@ class Workflows(QObject):
             self._set_form_error("")
             self.refresh()
         elif action == "clear":
+            recovery = self.match.snapshot().recovery
+            if not recovery["active"] or recovery["committing"]:
+                return
             self.recovery_vertices.clear()
             self._recovery_hover = False
             self.refresh(self.match.recovery.clear_candidate())
-        elif action == "correct":
-            state = self.bridge.displayed_state
-            self.refresh(self.match.recovery.bind(state.recovery["review_unit_id"], state.recovery["candidate_generation"]))
-        elif action == "reject":
-            self.recovery_vertices.clear()
-            self._recovery_hover = False
-            self.refresh(self.match.recovery.reject())
         elif action == "refresh":
             self.refresh(self.match.replay.refresh())
         elif action in ("previous", "next"):
@@ -762,30 +776,57 @@ class Workflows(QObject):
             self._recovery_hover = False
         self.refresh(receipt)
 
-    @Slot()
-    def confirmTarget(self):
-        if self.bridge.closed:
-            return
-        state = self.match.snapshot()
-        target = self._data.get("targetUnitId") or ""
-        if self.kind(state) == "recovery" and target:
-            self.refresh(self.match.recovery.bind(target, state.recovery["candidate_generation"]))
+    @Slot(str, str, result="QVariantMap")
+    def recoveryPress(self, action, uid):
+        # Capture the displayed action. A first point can create a candidate
+        # without changing generation, while normal propagation changes preview.
+        view = self._data
+        if view["kind"] != "recovery" or view["busy"]:
+            return {}
+        if action == "card":
+            action = "bind" if view["hasCandidate"] and not view["review"] else "select"
+        return dict(action=action, uid=uid, generation=view["candidateGeneration"],
+                    target=view["targetUnitId"], review=view["reviewUnitId"], ready=view["hasCandidate"])
 
-    @Slot(str)
-    def selectCandidate(self, uid):
-        if self.bridge.closed:
-            return
-        state = self.match.snapshot()
-        rec = state.recovery
-        if self.kind(state) != "recovery" or rec["busy"] or rec["committing"]:
-            return
+    def _current_press(self, press):
+        if self.bridge.closed or self.bridge.offline or not press:
+            return False
+        rec = self.match.snapshot().recovery
+        labels = rec["labels"]
+        target = self._recovery_target if self._recovery_target in labels else ""
+        target = target or (labels[0] if len(labels) == 1 else "")
+        if (not rec["active"] or rec["busy"] or rec["committing"] or press["uid"] not in labels
+                or press["generation"] != rec["candidate_generation"] or press["target"] != target
+                or press["review"] != (rec["review_unit_id"] or "")):
+            return False
         preview = rec["preview"]
-        has_candidate = preview is not None and preview["prediction"]["masks"][0].any()
-        if has_candidate and rec["review_unit_id"] is None:
-            self._recovery_hover = False
-            self.refresh(self.match.recovery.bind(uid, rec["candidate_generation"]))
+        ready = bool(preview is not None and preview["prediction"]["masks"][0].any())
+        return press["ready"] == ready
+
+    @Slot("QVariantMap")
+    def releaseRecovery(self, press):
+        if not self._current_press(press):
             return
-        if uid != rec["review_unit_id"]:
+        uid, action = press["uid"], press["action"]
+        if action == "select":
+            self._select_candidate(uid, press["review"])
+            return
+        if not press["ready"]:
+            return
+        if action in ("correct", "reject"):
+            if uid != press["review"]:
+                return
+        elif action not in ("confirm", "bind") or press["review"] or (action == "confirm" and uid != press["target"]):
+            return
+        self._recovery_hover = False
+        if action == "reject":
+            self.recovery_vertices.clear()
+            self.refresh(self.match.recovery.reject())
+        else:
+            self.refresh(self.match.recovery.bind(uid, press["generation"]))
+
+    def _select_candidate(self, uid, review):
+        if uid != review:
             receipt = self.match.recovery.select_unit(uid)
             if receipt.status != "rejected":
                 self._recovery_target = uid
@@ -796,7 +837,7 @@ class Workflows(QObject):
         self._recovery_target = uid
         self.bridge.notice = (
             f"Reviewing {uid}: click Correct to confirm, No to search again, or redraw."
-            if uid == rec["review_unit_id"]
+            if uid == review
             else f"Target {uid} selected. Use Points, Rectangle, or Four corners to draw a mask, then click or drag {uid} to confirm."
         )
         self.bridge.publish_local_change()
@@ -898,9 +939,20 @@ class Workflows(QObject):
             self._recovery_hover = False
             self.bridge.publish_local_change()
 
-    @Slot(str, float, float, int)
-    def dropUnit(self, uid, x, y, generation):
+    @Slot("QVariantMap", float, float)
+    def dropUnit(self, press, x, y):
         self._recovery_hover = False
+        if not self._current_press(press):
+            return
+        if press["action"] != "bind":
+            if press["action"] == "select":
+                notice = (
+                    f"Reviewing {press['review']}: click Correct to confirm, No to search again, or redraw."
+                    if press["review"]
+                    else "Draw a candidate mask first, then click or drag the unit ID."
+                )
+                self.bridge.publish_local_change(notice=notice)
+            return
         state = self.bridge.displayed_state or self.match.snapshot()
         candidate = state.recovery["preview"]
         if self.kind(state) != "recovery" or candidate is None:
@@ -909,7 +961,7 @@ class Workflows(QObject):
         if not self._hits_candidate(candidate, x, y):
             self.bridge.publish_local_change(notice="Drop the unit ID onto the yellow candidate mask, or click its card to confirm.")
             return
-        self.refresh(self.match.recovery.bind(uid, generation))
+        self.refresh(self.match.recovery.bind(press["uid"], press["generation"]))
 
     def interactive_key(self, state):
         kind = self.kind(state)

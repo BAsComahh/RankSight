@@ -5,6 +5,7 @@ from copy import deepcopy
 import importlib.metadata
 import hashlib
 import json
+import sys
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
@@ -26,6 +27,10 @@ from components.tracking.recovery import (candidate_overlap_diagnostics, clip_re
 from components.torch_runtime import bind_cuda_device
 from components.tracking.hf_session import video_session_diagnostics
 from components.boundary_detection.tray.temporal import TrayStability
+
+
+def default_timing_dir():
+    return PROJECT_ROOT / "outputs/tracking_comparison" / f"sam_{uuid4().hex[:12]}"
 
 
 def _point_ids(clicks):
@@ -83,9 +88,9 @@ class TaskWorker:
         self.tray_search = "adaptive"
         self.timing_dir = None
         self._timing_lock = Lock()
+        self._next_timing_warning = 0.0
         if profile:
-            self.timing_dir = (Path(timing_dir) if timing_dir is not None else
-                               PROJECT_ROOT / "outputs/tracking_comparison" / f"sam_{uuid4().hex[:12]}")
+            self.timing_dir = Path(timing_dir) if timing_dir is not None else default_timing_dir()
             self.timing_dir.mkdir(parents=True, exist_ok=True)
             runtime_cfg = self.tracker.runtime_config()
             run = {"model": model_id, "tracker": self.tracker_name,
@@ -207,7 +212,7 @@ class TaskWorker:
                             candidate = None
                             if allowed:
                                 try:
-                                    draft = RecoveryCandidate()
+                                    draft = RecoveryCandidate(self._frame_cache_key(request)[:2])
                                     draft.requires_continuity = True
                                     draft.owner_releases = self.experimental_recovery
                                     draft.seed_mask(self.tracker, request["frame"], clipped_mask,
@@ -269,6 +274,9 @@ class TaskWorker:
     def _load_models(self, request):
         self.predictor.load()
         self.tracker.load()
+        if self.timing_dir is not None:
+            self.run_manifest.update(self.tracker.runtime_config())
+            self._publish_run()
         if self.automatic is not None:
             self.automatic_progress = ("Loading recovery SAM text and DINO models", None, None)
             try:
@@ -291,6 +299,10 @@ class TaskWorker:
     def _frame_cache_key(request):
         metadata = request["metadata"]
         return request["generation"], metadata["calibration_version"], metadata["frame_index"]
+
+    def _check_candidate_scope(self, request, candidate):
+        if candidate.scope != self._frame_cache_key(request)[:2]:
+            raise ValueError("Recovery candidate belongs to an expired session or calibration")
 
     def clear_terrain_session(self):
         # Queue behind any active inference without occupying the request slot.
@@ -343,6 +355,7 @@ class TaskWorker:
                     candidate.release()
             else:
                 try:
+                    self._check_candidate_scope(request, candidate)
                     request["candidate_result"] = candidate.advance(request["frame"], request["metadata"]["frame_index"])
                 except Exception as error:
                     request["candidate_error"] = _detached_candidate_error(error)
@@ -355,6 +368,7 @@ class TaskWorker:
             try:
                 # The offer may transfer while this operation runs. Its current owner decides on loss.
                 options = {"enforce_continuity": False} if self.experimental_recovery else {}
+                self._check_candidate_scope(request, candidate)
                 result = candidate.advance(request["frame"], request["metadata"]["frame_index"], **options)
                 request["automatic_updates"].append((candidate, result, None))
             except Exception as error:
@@ -427,6 +441,7 @@ class TaskWorker:
         if self.tracker.source_frame != request["metadata"]["frame_index"] or request.get("prediction") is None:
             raise ValueError("Wait for matching normal-unit observations before confirming recovery")
         candidate = request["recovery_candidate"]
+        self._check_candidate_scope(request, candidate)
         result = candidate.advance(request["frame"], request["metadata"]["frame_index"])
         mask = result["masks"][0]
         if not mask.any():
@@ -507,6 +522,7 @@ class TaskWorker:
                 prediction = self._automatic_recovery(request)
             elif kind in ("recovery_seed", "recovery_seed_mask", "recovery_point", "recovery_advance"):
                 candidate = request["recovery_candidate"]
+                self._check_candidate_scope(request, candidate)
                 source_frame = request["metadata"]["frame_index"]
                 if kind == "recovery_seed":
                     return candidate.seed(self.predictor, self.tracker, request["frame"], request["prompt"]["point"], source_frame)
@@ -615,14 +631,26 @@ class TaskWorker:
 
     def record_direct_geometry(self, request, prediction, error=None):
         """Record directly-accepted TrayWorker geometry in --profile logs without blocking TaskWorker."""
+        self._record_timing(request, prediction, error)
+
+    def _record_timing(self, request, prediction, error, *, started=None):
         if self.timing_dir is None:
             return
         finished = perf_counter()
-        tray_seconds = float((prediction or {}).get("timings_seconds", {}).get("tray_fit", 0.0))
-        self._write_timing_record(
-            request, prediction, str(error) if error is not None else None,
-            started=finished - tray_seconds, finished=finished,
-        )
+        try:
+            if started is None:
+                started = finished - float((prediction or {}).get("timings_seconds", {}).get("tray_fit", 0.0))
+            self._write_timing_record(request, prediction, str(error) if error is not None else None,
+                                      started=started, finished=finished)
+        except Exception as failure:
+            with self._timing_lock:
+                if finished < self._next_timing_warning:
+                    return
+                self._next_timing_warning = finished + 60
+            try:
+                print(f"Timing record skipped: {failure}", file=sys.stderr, flush=True)
+            except Exception:
+                pass
 
     def _recorded_run(self, request):
         started, prediction, error = perf_counter(), None, None
@@ -630,10 +658,10 @@ class TaskWorker:
             prediction = self._run(request)
             return prediction
         except Exception as exception:
-            error = str(exception)
+            error = exception
             raise
         finally:
-            self._write_timing_record(request, prediction, error, started=started, finished=perf_counter())
+            self._record_timing(request, prediction, error, started=started)
 
     def target_current(self, unit_id, revision):
         return self.target_revisions.get(unit_id, 0) == revision

@@ -166,12 +166,12 @@ Rectangle {
                             onPressed: {
                                 grabX = mouseX
                                 grabY = mouseY
-                                ghost.candidateGeneration = flow.state.candidateGeneration
+                                ghost.pressInfo = flow.recoveryPress("card", row.modelData.id)
                                 const p = row.mapToItem(Overlay.overlay, mouseX, mouseY)
                                 ghost.x = p.x - grabX
                                 ghost.y = p.y - grabY
                             }
-                            onClicked: flow.selectCandidate(row.modelData.id)
+                            onClicked: flow.releaseRecovery(ghost.pressInfo)
                             onReleased: {
                                 ghost.Drag.drop()
                                 flow.clearRecoveryHover()
@@ -191,8 +191,7 @@ Rectangle {
                             border.color: "#ffffff"
                             border.width: 1
                             visible: pointer.drag.active
-                            property string unitId: row.modelData.id
-                            property int candidateGeneration: 0
+                            property var pressInfo: ({})
                             Drag.active: pointer.drag.active
                             Drag.keys: ["unit-recovery"]
                             Drag.hotSpot.x: pointer.grabX
@@ -200,7 +199,7 @@ Rectangle {
 
                             Text {
                                 anchors.centerIn: parent
-                                text: "Confirm " + ghost.unitId
+                                text: "Confirm " + (ghost.pressInfo.uid || "")
                                 color: "#ffffff"
                                 font.pixelSize: Theme.textSm
                                 font.weight: Font.DemiBold

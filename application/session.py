@@ -298,17 +298,37 @@ class MatchSession:
         removed, awaiting = self.data.operator_exclusions()
         return removed | awaiting
 
-    def merge_tray_attempts(self, request):
+    def merge_tray_attempts(self, request, *, target=None):
         excluded = self._operator_excluded_objects()
         self.trays.attempts.update({obj: row for obj, row in (request.get("tray_attempts") or {}).items()
-                                    if obj not in excluded})
+                                    if obj not in excluded and (target is None or obj == target)})
 
     def accept_recovery_commit(self, request, prediction, object_id, *, method):
         """Publish a consumed recovery after its controller has checked ownership."""
-        self.data.accept_recovery(prediction, request["frame"], request["metadata"], object_id,
+        current = self.data.current.prediction
+        geometry = current.get("geometry_metadata") or {}
+        metadata = request["metadata"]
+        same_frame = (geometry.get("frame_index") == metadata["frame_index"]
+                      and geometry.get("calibration_version") == metadata.get("calibration_version"))
+        # The worker fitted a private snapshot. A live batch or an earlier target
+        # may already have published authoritative rows while that snapshot ran.
+        prediction = dict(prediction)
+        if same_frame:
+            for key in ("trays", "tray_errors"):
+                rows = {obj: row for obj, row in current.get(key, {}).items() if obj != object_id}
+                if object_id in prediction.get(key, {}):
+                    rows[object_id] = prediction[key][object_id]
+                prediction[key] = rows
+        if "static_reuse_trays" in current:
+            sources = {obj: row for obj, row in current["static_reuse_trays"].items() if obj != object_id}
+            prediction["static_reuse_trays"] = sources
+            if not same_frame:
+                prediction["trays"] = {obj: row for obj, row in prediction.get("trays", {}).items()
+                                       if obj in sources or row.get("observation_kind") != "static_reuse"}
+        self.data.accept_recovery(prediction, request["frame"], metadata, object_id,
                                   source=self.source.metadata(), disappearance_seconds=self.disappearance_seconds,
                                   method=method)
-        self.merge_tray_attempts(request)
+        self.merge_tray_attempts(request, target=object_id if same_frame else None)
         self.prediction_raw_frame = request.get("raw_frame")
         self._geometry_visible.update(self._visible_geometry_ids() & {object_id})
 
@@ -408,7 +428,8 @@ class MatchSession:
         if not reused:
             return prediction
         ledger, epochs = self.static_units, request["static_reuse_epochs"]
-        stale = {obj for obj in reused if not ledger.matches_epoch(obj, epochs)}
+        mask_epochs = request.get("static_mask_epochs", epochs)
+        stale = {obj for obj in reused if not ledger.matches_epoch(obj, mask_epochs)}
         accepted = [obj for obj in reused if obj not in stale]
         references = request["static_references"]
         if stale:
@@ -419,7 +440,8 @@ class MatchSession:
                                            "stale_reuse_ids": sorted(stale)}}
         prediction["static_reuse_trays"] = {
             obj: {**references[obj].saved_tray, "source_observation_frame_index": references[obj].reference_frame_index,
-                  "source_observation_timestamp_seconds": references[obj].reference_source_time} for obj in accepted
+                  "source_observation_timestamp_seconds": references[obj].reference_source_time}
+            for obj in accepted if ledger.matches_epoch(obj, epochs)
         }
         return prediction
 
@@ -588,15 +610,20 @@ class MatchSession:
         if error is not None:
             current_batch = self.trays.awaiting is not None and request.get("tray_epoch") == self.trays.epoch
             self.trays.accept(request, valid=False)
-            self._retire_static_geometry(request)
             self.worker.record_direct_geometry(request, prediction, error)
             if valid and current_batch:
                 if self.static_units is not None:
-                    self.static_units.clear()
-                if current.prediction is not None:
-                    current.prediction = {**current.prediction, "static_reuse_trays": {}, "reused_object_ids": []}
+                    active = self.worker.request
+                    self.static_units.geometry_gap(active if active and active["kind"] == "propagate" else None)
+                    current.prediction = {**current.prediction, "static_reuse_trays": {}}
+                    pending = self.trays.pending
+                    if pending is not None:
+                        pending["reused_trays"] = {}
+                        pending["prediction"]["static_reuse_trays"] = {}
                 self.data.record_history(kind="tracking_gap", source=self.source.metadata(),
                                          geometry_gap=True)
+            else:
+                self._retire_static_geometry(request)
             self.note = f"Tray update failed; mask tracking continues: {error}"
             return
         if not self.trays.accept(request, valid=valid, excluded=self._operator_excluded_objects()):
@@ -667,6 +694,8 @@ class MatchSession:
         backend = prediction.get("tracking_backend", "model")
         mask_time = times.get("worker_operation", prediction.get("inference_seconds", 0.0))
         tray_time = times.get("tray_fit", 0.0)
+        if not isinstance(tray_time, (int, float, np.number)):
+            tray_time = 0.0
         stats = prediction.get("tray_fit_stats") or {}
         detail = (f" (reuse {stats.get('reused', 0)}, refit {stats.get('refitted', 0)}, "
                   f"retry wait {stats.get('retry_wait', 0)})" if stats else "")
@@ -716,13 +745,36 @@ class MatchSession:
         else:
             self._retire_static_geometry(request)
 
+    def _wait_for_live_trays(self):
+        """Leave a completed recovery in its serial slot until its observation is recorded."""
+        request, future = self.worker.request, self.worker.future
+        if (request is None or request["kind"] not in ("automatic_recovery", "recovery_commit")
+                or request["generation"] != self.generation):
+            return False
+        if not future.done():
+            return True
+        # Even a failed or cancelled consumed write will invalidate the live batch.
+        # Let that batch supply the other units' observations before locking the target.
+        if not (request.get("recovery_consumed") or request.get("automatic_consumed")):
+            if future.cancelled() or future.exception() is not None:
+                return False
+            if request["kind"] == "automatic_recovery":
+                if not self.automatic_recovery.valid(request) or request.get("automatic_error"):
+                    return False
+            elif request["recovery_candidate"].cancelled.is_set():
+                return False
+        metadata = request["metadata"]
+        return (metadata.get("calibration_version") == self.data.board.calibration_version
+                and self.trays.has_live_frame(self.generation, self.data.board.calibration_version,
+                                              metadata["frame_index"]))
+
     def advance(self, now=None):
         registration, calibration = self.registration, self.calibration
         if self.closed:
             return
         now = perf_counter() if now is None else now
         self._poll_trays()
-        completed = self.worker.poll()
+        completed = None if self._wait_for_live_trays() else self.worker.poll()
         if completed is not None and completed[0]["kind"] == "terrain_segment":
             self.terrain_prompt.accept(*completed)
             action, self.deferred_registration = self.deferred_registration, None
@@ -748,8 +800,9 @@ class MatchSession:
                     self.recovery.accept(request, request.get("candidate_result"), request.get("candidate_error"))
                 self.automatic_recovery.before_observation(request)
                 registration.accept_prompt_result(request, prediction)
-                if request["kind"] == "trays" and self.data.current.prediction is None:
-                    prediction = None
+                if request["kind"] == "trays" and (self.data.current.prediction is None
+                                                   or not registration.valid_tray_targets(request)):
+                    prediction = error = None
                 if request["kind"] == "recalibrate":
                     if calibration.accept_result(request, prediction, error):
                         self._clear_geometry_ledgers()
@@ -769,13 +822,9 @@ class MatchSession:
                     propagation = request["kind"] == "propagate"
                     if propagation and self.static_units is not None:
                         prediction = self._reject_stale_static_rows(request, prediction)
-                    recovery_target = None
-                    if propagation:
-                        uid = (self.data.units.bindings.get(self.recovery.pending_binding)
-                               if self.recovery.pending_binding is not None else self.recovery.review_unit_id)
-                        state = self.data.tracking.get(uid)
-                        if state is not None and state.status == "failed":
-                            recovery_target = state
+                    review = self.data.tracking.get(self.recovery.review_unit_id)
+                    reviewing_failure = (review is not None and review.status == "failed"
+                                         and not self.recovery.committing and self.recovery.manual_target is None)
                     accepted = self.data.accept_observation(
                         prediction, request["frame"], request["metadata"],
                         disappearance_seconds=self.disappearance_seconds if self.registration_locked else None,
@@ -787,7 +836,7 @@ class MatchSession:
                             self.merge_tray_attempts(request)
                         self.prediction_raw_frame = request.get("raw_frame")
                         if propagation:
-                            if recovery_target is not None and recovery_target.status == "tracking":
+                            if reviewing_failure and review.status == "tracking":
                                 self.recovery.cancel()
                             self.automatic_recovery.after_main_observation(request)
                             self._queue_geometry(request)

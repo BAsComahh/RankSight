@@ -132,7 +132,7 @@ class AutomaticRecovery:
             return
         recovery = self._session.recovery
         manual_target = recovery.manual_target if recovery is not None and recovery.active else None
-        for uid in failed - self.records.keys() - {manual_target}:
+        for uid in sorted(failed - self.records.keys() - {manual_target}):
             if data.tracking[uid].manual_recovery_required:
                 continue
             self.records[uid] = {}
@@ -145,7 +145,8 @@ class AutomaticRecovery:
         session, data = self._session, self._session.data
         if not self.enabled or self.batch is not None or not session.worker.tracker_initialized or session.model_failed:
             return None
-        if data.current.prediction is None or data.current.prediction_metadata is None:
+        if (session.calibration.active or data.current.prediction is None or data.current.prediction_metadata is None
+                or data.current.prediction_metadata.get("calibration_version") != data.board.calibration_version):
             return None
         ids = self._queued_ids()
         if not ids:
@@ -238,7 +239,8 @@ class AutomaticRecovery:
 
     def candidates(self):
         return list({id(record["candidate"]): record["candidate"] for record in self.records.values()
-                     if record.get("candidate") is not None and not record["candidate"].cancelled.is_set()}.values())
+                     if record.get("candidate") is not None and not record["candidate"].cancelled.is_set()
+                     and record["candidate"].scope == self._session.recovery.scope}.values())
 
     def accept_propagation(self, request):
         for candidate, prediction, error in request.get("automatic_updates", []):
@@ -255,7 +257,8 @@ class AutomaticRecovery:
     def take_candidate(self, uid):
         record = self.records.get(uid, {})
         candidate, preview = record.get("candidate"), record.get("preview")
-        if candidate is None or candidate.cancelled.is_set() or preview is None:
+        if (candidate is None or candidate.cancelled.is_set() or preview is None
+                or candidate.scope != self._session.recovery.scope):
             return None
         # A competing candidate can be reviewed for one ID at a time, never cloned into two identities.
         for other, row in self.records.items():

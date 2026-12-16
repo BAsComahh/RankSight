@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 from application.contracts import CommandReceipt
 from components.homography import transform_points
 from components.homography.geometry import order_corners
-from frontend.presentation import live_units
+from frontend.presentation import live_units, live_units_key
 from .board import BoardImages, BoardRenderer, clamped_rectangle
 from .live import LiveSelection, MOVE_ORDERS
 from .workflows import Workflows
@@ -60,6 +60,7 @@ class MatchBridge(QObject):
         self._catalog_key = None
         self._catalog_progress = {}
         self._badges = []
+        self._uncertainty_key = None
         self._uncertainty = dict(rowsA=[], rowsB=[], removedRows=[], removedCount=0, totalCount=0, generation=-1)
         self._shown = self._video_key = self._published_key = None
         self._image_revision = 0
@@ -155,14 +156,6 @@ class MatchBridge(QObject):
             self.notice = ("Check TL / TR / BR / BL before continuing." if self.corners else
                            "Automatic table boundary detection failed. Click four table corners manually.")
             self._local_revision += 1
-        state = self.match.snapshot()
-        if not self.offline and self.flow.kind(state) != "replay":
-            overlay_done, overlay_rgba = self.renderer.poll_overlay(state.source_ref.generation, state.current.overlay_epoch)
-            if overlay_done:
-                self.images.publish(overlay_rgba, kind="overlay")
-                self._has_overlay = overlay_rgba is not None
-                self._overlay_revision += 1
-                self._local_revision += 1
         self._publish()
 
     def _publish(self):
@@ -170,14 +163,16 @@ class MatchBridge(QObject):
         self.live.sync(state)
         calibration = self.match.calibration.status if state.stage == "recalibrate" else None
         key = (state.revision, self._local_revision, calibration)
-        if key == self._published_key:
+        if key == self._published_key and not (self.renderer.overlay_ready and self.flow.kind(state) != "replay"):
             return
         self._snapshot = state
         self._published_key = key
         self.flow.publish(state, calibration)
-        if not self.offline and (uncertainty := live_units(state)) != self._uncertainty:
-            self._uncertainty = uncertainty
-            self.uncertaintyChanged.emit()
+        if not self.offline and (units_key := live_units_key(state)) != self._uncertainty_key:
+            self._uncertainty_key = units_key
+            if (uncertainty := live_units(state)) != self._uncertainty:
+                self._uncertainty = uncertainty
+                self.uncertaintyChanged.emit()
         live = state.stage in ("playback", "recalibrate")
         selected = self.live.object_id(state, self.live.unit_id) if live else self.selected
         target = self.live.object_id(state, self.live.target_id) if live else None
@@ -359,6 +354,10 @@ class MatchBridge(QObject):
             selected_terrain=self.flow.selected_terrain_id,
             synchronous=synchronous,
         )
+        # Resolve the latest display intent before accepting an asynchronous layer.
+        if not overlay_updated:
+            overlay_updated, overlay_rgba = self.renderer.poll_overlay(
+                state.source_ref.generation, state.current.overlay_epoch)
         if overlay_updated:
             self.images.publish(overlay_rgba, kind="overlay")
             self._has_overlay = overlay_rgba is not None
@@ -369,6 +368,7 @@ class MatchBridge(QObject):
             selected=selected,
             target=target,
             queries=queries,
+            temporary_facing=not self.offline and queries is not None and self.live.tool in ("los", "move"),
             trays=self.show_trays,
             corners=self.corners if state.stage == "table" else None,
             points=self.corner_points if state.stage == "table" else (),

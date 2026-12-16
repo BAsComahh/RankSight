@@ -357,6 +357,8 @@ class LiveSelection:
 
     @staticmethod
     def object_id(state, unit_id):
+        if unit_id is None:
+            return None
         return next((obj for obj, uid in state.units.bindings.items() if uid == unit_id), None)
 
     @staticmethod

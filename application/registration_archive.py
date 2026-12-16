@@ -19,6 +19,17 @@ from components.video_io import VideoSource
 from components.game_rules.scene import OBSTACLE_HEIGHT, validate_scene
 
 
+def archive_root(path):
+    path = Path(path).expanduser().resolve()
+    return path.parent if path.name.casefold() == "prompts.json" and not path.is_dir() else path
+
+
+def validate_archive_outputs(root, output_dir, timing_dir):
+    for label, path in (("an output", output_dir), ("a timing", timing_dir)):
+        if path is not None and Path(path).expanduser().resolve().is_relative_to(root):
+            raise ValueError(f"Choose {label} directory outside the source registration archive")
+
+
 def _json(path):
     value = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(value, dict):
@@ -81,8 +92,7 @@ def _verify_archive_frame(source, index, raw, frame, aligned, source_proof):
 
 def read_archive(path, video, *, source_proof=None):
     """Return a detached initial observation and an already-positioned video source."""
-    path = Path(path).expanduser().resolve()
-    root = path.parent if path.is_file() and path.name == "prompts.json" else path
+    root = archive_root(path)
     source = None
     try:
         metadata = _json(root / "prompts.json")

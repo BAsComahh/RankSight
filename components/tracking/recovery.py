@@ -119,7 +119,8 @@ def candidate_overlap_diagnostics(stats):
 
 
 class RecoveryCandidate:
-    def __init__(self):
+    def __init__(self, scope):
+        self.scope = scope
         self.cancelled = Event()
         self.backend = None
         self.prediction = None

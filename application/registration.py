@@ -39,6 +39,15 @@ class Registration:
     def registration_locked(self):
         return self._data.reference_folder is not None
 
+    def has_draft_edits(self):
+        request = self._session.worker.request
+        return bool(self.can_undo or self.pending_clicks or self.pending_update is not None
+                    or self.updating_points or self.unconfirmed or self._manual_masks or self._sam_masks
+                    or self._data.current.prediction is not None or self._data.units.bindings
+                    or self._data.rules.fronts or self._data.rules.terrain
+                    or self._session.terrain_prompt.state.reference is not None
+                    or (request and request["kind"] in ("click", "replace", "trays", "terrain_segment")))
+
     def known_ids(self):
         ids = {click["object_id"] for click in self.clicks}
         ids.update(self._manual_masks)
@@ -49,7 +58,7 @@ class Registration:
     @command
     def load_archive(self, path, *, source_proof=None):
         """Reuse a completed registration as a new, locked test session."""
-        from .registration_archive import read_archive
+        from .registration_archive import read_archive, validate_archive_outputs
 
         session = self._session
         if session.closed or self.registration_locked or session.playback_started:
@@ -59,8 +68,7 @@ class Registration:
         session.cancel_terrain_registration()
         draft = read_archive(path, session.source.path, source_proof=source_proof)
         try:
-            if session.output_dir.resolve().is_relative_to(draft["root"]):
-                raise ValueError("Choose an output directory outside the source registration archive")
+            validate_archive_outputs(draft["root"], session.output_dir, session.worker.timing_dir)
             metadata = draft["metadata"]
             metadata.update(tracking_backend=session.worker.tracker_name,
                 tracker_model=session.worker.tracker.model_id,
@@ -396,6 +404,8 @@ class Registration:
             raise ValueError(f"Unassigned masks: {', '.join(f'Mask {obj}' for obj in unbound)}"
                              " — assign a type to each before starting.")
         references = self.extract_references()
+        if not any(ref["box"] is not None for ref in references):
+            raise ValueError("Registration requires at least one non-empty unit mask.")
         if self._manual_masks and any(ref["box"] is None for ref in references):
             raise ValueError("A mask is empty. Redraw or undo it before starting playback.")
         self._session.pause_source()
@@ -435,7 +445,7 @@ class Registration:
             self._session.cancel_terrain_registration()
             self._session.note = "Pending registration action cancelled. Registration is editable."
 
-    def reset(self):
+    def _clear_drafts(self):
         self.pending_clicks.clear()
         self.pending_update = None
         self.updating_points = False
@@ -470,6 +480,10 @@ class Registration:
                 if click["click_id"] in by_id:
                     click["session_frame"] = by_id[click["click_id"]]["session_frame"]
 
+    def valid_tray_targets(self, request):
+        return {obj for obj, version in (request.get("tray_versions") or {}).items()
+                if self._session.tray_versions.get(obj) == version and obj not in self.unconfirmed}
+
     def merge_trays(self, request, prediction):
         """Keep unrelated registration geometry and reject fits for edited drafts."""
         kind = request["kind"]
@@ -486,8 +500,7 @@ class Registration:
             prediction = {**prediction, "object_ids": current["object_ids"], "masks": current["masks"]}
         ids = set(prediction["object_ids"])
         if kind == "trays":
-            valid = {obj for obj, version in (request.get("tray_versions") or {}).items()
-                     if self._session.tray_versions.get(obj) == version and obj not in self.unconfirmed}
+            valid = self.valid_tray_targets(request)
             request["tray_attempts"] = {obj: row for obj, row in (request.get("tray_attempts") or {}).items() if obj in valid}
         else:
             valid = set()

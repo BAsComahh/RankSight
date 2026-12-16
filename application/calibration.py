@@ -86,6 +86,10 @@ class Calibration:
         self._session.require_registration_idle()
         if self._session.closed or self._session.registration_locked:
             raise ValueError("Use B08 to recalibrate after registration.")
+        session = self._session
+        repeat = self._data.board.homography is not None
+        if repeat and session.registration.has_draft_edits():
+            raise ValueError("Reset registration before changing the table with draft edits.")
         size_mm = np.asarray(self._data.board.board_size_mm, dtype=float)
         if board_size_in is not None:
             size_mm = np.asarray(board_size_in, dtype=float) * 25.4
@@ -93,8 +97,20 @@ class Calibration:
             raise ValueError("Board length and width must be positive inch dimensions.")
         result = warp_table(self._session.initial_frame, corners, board_size=size_mm)
         boundary_record = _confirmed_boundary(boundary, result, size_mm)
+        if repeat:
+            # Retire only an old prepare. The initial load still owns its success or failure.
+            request = session.worker.request
+            if request and request["kind"] == "prepare":
+                session.generation += 1
+                session.needs_reset = True
+            if session.startup_ready:
+                session.needs_reset = True
+            session.needs_prepare = True
+            session.startup_ready = False
+            session.presented_frame = None
         self._session.cancel_terrain_registration()
-        if self._data.board.source_to_plane is not None:
+        # An independent input calibration applies only to the first confirmation.
+        if not repeat and self._data.board.source_to_plane is not None:
             scale = np.diag([*(size_mm / self._data.board.board_size_mm), 1.0])
             self._data.board.source_to_plane = scale @ self._data.board.source_to_plane
         else:
@@ -118,6 +134,8 @@ class Calibration:
             raise ValueError("Start playback before recalibrating the table.")
         if self._session.model_failed:
             raise ValueError("Resolve the tracking error before recalibrating.")
+        if self._session.recovery.committing:
+            raise ValueError("Wait for the confirmed recovery before recalibrating.")
         self._session.recovery.cancel()
         raw = self._session.source.frame
         self._session.automatic_recovery.invalidate("Recalibration invalidated the recovery candidate")

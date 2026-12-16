@@ -218,10 +218,13 @@ class HistoryStore:
 
 def _reader(path):
     connection = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
-    if connection.execute("PRAGMA user_version").fetchone()[0] not in (1, SCHEMA_VERSION):
+    try:
+        if connection.execute("PRAGMA user_version").fetchone()[0] not in (1, SCHEMA_VERSION):
+            raise ValueError("Unsupported or uninitialized history database")
+        return connection
+    except BaseException:
         connection.close()
-        raise ValueError("Unsupported or uninitialized history database")
-    return connection
+        raise
 
 
 def _validate_unit_history_bounds(unit_id, start, end):

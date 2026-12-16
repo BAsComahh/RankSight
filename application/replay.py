@@ -1,5 +1,6 @@
 """Owner-thread replay state with detached background history reads."""
 from concurrent.futures import ThreadPoolExecutor
+from types import MappingProxyType
 
 from .contracts import command, CommandReceipt, freeze
 from components.replay import capture_replay_inputs, read_replay_index, read_replay_scene
@@ -23,7 +24,7 @@ class Replay:
 
     @property
     def scene(self):
-        return freeze(self._scene)
+        return self._scene
 
     @property
     def loading(self):
@@ -39,7 +40,7 @@ class Replay:
 
     def _set_scene(self, scene, shown_step=None):
         if self._scene is not scene:
-            self._scene = scene
+            self._scene = freeze(scene)
             self.scene_revision += 1
         self._shown_step = shown_step
 
@@ -125,12 +126,16 @@ class Replay:
                 self._set_scene(None)
             else:
                 self._index, self.steps = index, freeze(steps)
+                self._shown_step = None  # Refresh always re-reads the selected endpoint.
                 self.selected = (max(0, len(steps) - 1) if opening else
                                  next((i for i, step in enumerate(steps) if step["event_id"] == event_id), 0))
                 if self._scene is not None:
                     # Retain the same event's scene while re-reading it, even if its ordinal moved.
-                    if steps and (self._scene["step"] | {"index": self.selected}) == steps[self.selected]:
-                        self._scene["step"]["index"] = self.selected
+                    step = self._scene["step"]
+                    if self.steps and (step | {"index": self.selected}) == self.steps[self.selected]:
+                        if step["index"] != self.selected:
+                            self._scene = MappingProxyType({**self._scene, "step": self.steps[self.selected]})
+                            self.scene_revision += 1
                     else:
                         self._set_scene(None)
                 self.error = ""

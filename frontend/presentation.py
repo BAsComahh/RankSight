@@ -18,6 +18,16 @@ def can_recover_unit(state, unit_id):
             and tracking.recovery_phase not in ("queued", "searching"))
 
 
+def live_units_key(state):
+    """Source playback alone changes none of the roster or observation inputs."""
+    return (state.source_ref.generation, state.stage, state.mode, state.board.calibration_version,
+            state.current.view_revision, state.current.overlay_epoch, state.tracker_initialized,
+            state.model_failed, state.startup_ready, state.units.types, tuple(state.units.bindings.items()),
+            state.units.units, state.recovery["busy"], state.recovery["preview_revision"],
+            state.tracking, state.recovery["active"], state.recovery["candidate_generation"],
+            state.recovery["review_unit_id"], state.recovery["labels"])
+
+
 def live_units(state):
     rows = {"A": [], "B": []}
     removed = []

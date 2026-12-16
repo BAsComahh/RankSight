@@ -8,22 +8,74 @@ import cv2
 import numpy as np
 
 
-def freeze(value):
+def _freeze_array(value):
+    if value.dtype.hasobject:
+        raise ValueError("Object arrays cannot be published as immutable pixels.")
+    return np.frombuffer(value.tobytes(), dtype=value.dtype).reshape(value.shape)
+
+
+class PixelCache:
+    """Keep only the current display/observation arrays and the last sampled pair."""
+
+    def __init__(self):
+        self._scope = None
+        self._current = self._sample = ()
+        self._arrays = []
+        self._revision = 0
+
+    def update(self, scope, raw, current, terrain=None):
+        self._check_scope(scope)
+        sources = (raw, current.frame, current.prediction_frame, current.geometry_frame,
+                   (current.prediction or {}).get("masks"), terrain)
+        if not self._current or any(a is not b for a, b in zip(sources, self._current)):
+            self._current = sources
+            self._revision += 1
+            self._evict()
+        return self._revision
+
+    def retain_sample(self, scope, sample):
+        self._check_scope(scope)
+        pair = sample["raw_frame"], sample["frame"]
+        if not self._sample or any(a is not b for a, b in zip(pair, self._sample)):
+            self._sample = pair
+            self._evict()
+
+    def _check_scope(self, scope):
+        if self._scope != scope:
+            self._scope = scope
+            self._current = self._sample = ()
+            self._arrays.clear()
+
+    def _evict(self):
+        retained = self._current + self._sample
+        self._arrays = [(source, pixels) for source, pixels in self._arrays
+                        if any(source is item for item in retained)]
+
+    def array(self, value):
+        for source, pixels in self._arrays:
+            if source is value:
+                return pixels.view()
+        pixels = _freeze_array(value)
+        if any(value is item for item in self._current + self._sample):
+            self._arrays.append((value, pixels))
+            return pixels.view()
+        return pixels
+
+
+def freeze(value, pixels=None):
     if isinstance(value, np.ndarray):
-        result = value.view()
-        result.flags.writeable = False
-        return result
+        return _freeze_array(value) if pixels is None else pixels.array(value)
     if isinstance(value, Mapping):
-        return MappingProxyType({key: freeze(item) for key, item in value.items()})
+        return MappingProxyType({key: freeze(item, pixels) for key, item in value.items()})
     if isinstance(value, (list, tuple)):
-        return tuple(freeze(item) for item in value)
+        return tuple(freeze(item, pixels) for item in value)
     if isinstance(value, set):
-        return frozenset(value)
+        return frozenset(freeze(item, pixels) for item in value)
     return value
 
 
-def freeze_fields(owner, snapshot_type):
-    return snapshot_type(**{field.name: freeze(getattr(owner, field.name)) for field in fields(snapshot_type)})
+def freeze_fields(owner, snapshot_type, pixels=None):
+    return snapshot_type(**{field.name: freeze(getattr(owner, field.name), pixels) for field in fields(snapshot_type)})
 
 
 @dataclass(frozen=True)
@@ -165,7 +217,9 @@ class MatchSnapshot:
     registration_unconfirmed: tuple[int, ...] = ()
     terrain_prompt: TerrainPromptSnapshot = TerrainPromptSnapshot()
     registration_finishing: bool = False
+    closed: bool = False
 
     @property
     def registration_editable(self):
-        return self.stage == "register" and not self.registration_locked and not self.registration_finishing
+        return (not self.closed and self.stage == "register"
+                and not self.registration_locked and not self.registration_finishing)

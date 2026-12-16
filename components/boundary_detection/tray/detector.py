@@ -211,13 +211,16 @@ def _rank(proposals, method, scorer, config):
 
 def _reliable_corner(item, method, config):
     return (method != "mask" and config.min_mask_coverage is None
-            and item["mask_fill"] > config.min_mask_fill
-            and item["mask_iou"] >= config.min_mask_iou
+            and mask_accepted(item, config)
             and item["corner_support"] >= config.min_adjacent_edge_support)
 
 
+def mask_accepted(item, config):
+    return item["mask_fill"] > config.min_mask_fill and item["mask_iou"] >= config.min_mask_iou
+
+
 def _acceptance(item, method, config):
-    if not (item["mask_fill"] > config.min_mask_fill and item["mask_iou"] >= config.min_mask_iou):
+    if not mask_accepted(item, config):
         return None
     edge_ok = item["edge_support"] >= _min_edge_support(method, config)
     if config.min_mask_coverage is not None:
@@ -252,13 +255,29 @@ def _fit_seeds(seeds, method, scorer, config):
     return count, diagnostics[:config.top_k], rounds
 
 
-def _rank_local(corners, scorer, config):
+def _local_pose(corners, scorer):
     points = transform_points(corners, scorer.view["image_to_work"])
     center = points.mean(axis=0)
     axis = points[1] - points[0]
     angle = np.arctan2(axis[1], axis[0])
-    return _fit_seeds([(center, angle, {"initialization": "previous_accepted_corners"})],
-                      "local", scorer, config)
+    return points, (center, angle, {"initialization": "previous_accepted_corners"})
+
+
+def _rank_local(corners, scorer, config):
+    _, pose = _local_pose(corners, scorer)
+    return _fit_seeds([pose], "local", scorer, config)
+
+
+def rescore_reuse(image, mask, size, mapping, corners, config):
+    margin = percent_to_length(config.roi_margin_pct, 1, name="roi_margin_pct")
+    view = make_work_view(image, mask, size, mapping, config.max_work_size, margin)
+    scorer = TrayScorer(view, np.empty((0, 4)), image.shape, config, _work_lengths(view["size"], config))
+    projected, pose = _local_pose(corners, scorer)
+    scored = scorer.score(pose, "stable_reuse", exact=True)
+    # Reuse publishes the original ordered vertices, even for imported trays.
+    if scored is None or not np.allclose(scored[0]["corners_work"], projected, rtol=0, atol=1e-6):
+        return None
+    return scored[0]
 
 
 def _rank_complete(method, scorer, config, lines, corners):

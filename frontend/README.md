@@ -193,11 +193,11 @@ segment = read_event_history(history_path, events[0]["event_id"]) if events else
 
 完成注册后启用持续无 mask 判定。修改 [config.py](../application/config.py) 的 `TRACKING_DISAPPEARANCE_SECONDS` 可调整缺失阈值，默认 10 秒，须为正的有限数；程序启动时读取，不新增设置控件。首次无有效 mask 的源视频时间保存为 `disappeared_time`，不同源帧的后续缺失观测才推进计时。阈值前恢复非空 mask 自动清零；单纯卡顿、同帧刷新和显示冻结不累计新的失败证据。
 
-`app.snapshot().tracking[unit_id]` 保存 `visibility`（最近一次是否有非空 mask）、`status`（tracking／pending／failed）、`disappeared_time`、最近观测帧／时间／标定版本及 `last_accepted_position`。最后位置有自己的源帧与版本；它表示按当前业务假设曾被接纳，不是测得的身份置信度。显式 `routed=True`／`removed=True` 的属性令记录不在场并排除失败名单；正式移除编辑入口尚未实现。
+`app.snapshot().tracking[unit_id]` 保存 `visibility`（最近一次是否有非空 mask）、`status`（tracking／pending／failed）、`disappeared_time`、最近观测帧／时间／标定版本及 `last_accepted_position`。最后位置有自己的源帧与版本；它表示按当前业务假设曾被接纳，不是测得的身份置信度。显式 `routed=True`／`removed=True` 的属性令记录不在场并排除失败名单；Live Units 已提供两步 Remove／Restore 入口（H05）。
 
-Qt 的 A／B 关注栏显示 Estimated mask 和待审核候选。失败后原追踪器自行返回的 mask 仍保持失败，不进入规则或有效位置历史，独立恢复确认后才解除锁定。有 mask 但拟合失败时，位置几何单独标记不可用。
+Qt 的 A／B 关注栏显示 Estimated mask 和待审核候选。失败后原追踪器须连续三次推进源帧与源时间并通过 CL06 面积门控的可用主观测才解除失败（试用期扣留掩膜与几何）；若恢复写回已在后端消费后出错，该 ID 仍保持失败锁定，须经显式恢复成功才解除。有 mask 但拟合失败时，位置几何单独标记不可用。
 
-EdgeTAM 失败实例先进入内部 Missing；`recovery_phase=queued/searching` 时不列入人工名单。串行 worker 进行一次 SAM 文本搜索与 DINO 匹配，全部当前 Missing 参考用于防止实例竞争，但只有本轮 queued 实例收到尝试；不按帧重复搜索。正常实例 mask 有任意像素占用的候选即保守排除，其他实例争同一／重叠候选也不自动分配。可靠结果按原 ID 在同一观测帧接回；其余转 `review/manual` 并显示 A／B 人工名单。R 清空阶段，B08 作废旧候选并保留原 ID／失败锁。恢复不解锁首帧注册。
+EdgeTAM 失败实例先进入内部 Missing；`recovery_phase=queued/searching` 时不列入人工名单。串行 worker 进行一次 SAM 文本搜索与 DINO 匹配，全部当前 Missing 参考用于防止实例竞争，但只有本轮 queued 实例收到尝试；不按帧重复搜索。每个正常邻体的 `max(交集/候选面积, 交集/邻体面积)` 和正常掩膜并集占候选的比例都须严格 `< 0.20`。原始未裁剪候选用于外观评分和 Missing 竞争，写回与审核提示扣除占用像素。`--auto-recovery-overlap 0.0` 可在消融时恢复单像素重叠即拒绝。其他实例争同一／重叠候选也不自动分配。可靠结果按原 ID 在同一观测帧接回；其余转 `review/manual` 并显示 A／B 人工名单。R 清空阶段，B08 作废旧候选并保留原 ID／失败锁。恢复不解锁首帧注册。
 
 通过 `Recover units` 进入候选审核；有候选时显示黄色 mask，`Correct` 确认、`No / Search again` 发起一轮新的单次搜索。`Clear / Retry` 丢弃候选并进入正负点手动补标；取消保留失败状态。候选尚未被接纳时持续传播但不写有效历史，一旦消失就作废；不能用旧确认接纳新候选。No 尚未实现跨帧排除被拒目标，因此可能再次提出同一区域，规则见 [CL08](../待澄清列表.md#cl08-单次自动尝试与-no-后的候选排除)。
 

@@ -277,15 +277,16 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
             capture_checkpoint(second)
             print(f"{second}/{seconds}s  source frame {index}", flush=True)
         if checkpointing:
+            # Freeze the logical prefix before close appends administrative tail records.
+            _flush_history(session.data, store)
+            manifest["history_cutoff"] = store.saved_sequence
             if session.experimental_recovery:
                 recovery.sync_manifests()
                 manifest["recovery_policy_events"] = list(recovery.events)
                 manifest["recovery_policy_cutoff"] = recovery._seq
-            manifest["status"] = "complete" if len(manifest["samples"]) == seconds + 1 else "source_end"
             missing = set(capture_at) - {entry["second"] for entry in manifest["checkpoints"]}
             if missing:
                 raise ValueError(f"Source ended before requested checkpoints: {sorted(missing)}")
-            _publish(root, manifest)
     finally:
         if checkpointing and session.experimental_recovery:
             session.automatic_recovery.checkpoint = None
@@ -293,12 +294,12 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
         if session.experimental_recovery:
             session.automatic_recovery.sync_manifests()
             session.automatic_recovery.checkpoint = None
+    if store.pending_count or store.error is not None:
+        raise OSError(f"Cannot finish offline history: {store.pending_count} pending, {store.error}")
     if not checkpointing:
-        if store.pending_count:
-            raise OSError(f"Cannot finish offline history: {store.error}")
         manifest["history_cutoff"] = store.saved_sequence
-        manifest["status"] = "complete" if len(manifest["samples"]) == seconds + 1 else "source_end"
-        _publish(root, manifest)
+    manifest["status"] = "complete" if len(manifest["samples"]) == seconds + 1 else "source_end"
+    _publish(root, manifest)
     return root
 
 

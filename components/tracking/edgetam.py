@@ -325,7 +325,7 @@ class EdgeTamTracker:
         return {
             "model_precision": (
                 "float32+fp16_memory_attention_perceiver"
-                if is_cuda and _ENABLE_CUDA_FAST_ATTENTION else "float32"
+                if is_cuda and getattr(self.model, "_edgetam_cuda_accel_installed", False) else "float32"
             ),
             "inference_state_device": str(target) if is_cuda and _ENABLE_CUDA_GPU_STATE else "cpu",
         }

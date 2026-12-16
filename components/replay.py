@@ -377,14 +377,14 @@ def _read_observation(index, sequence):
         return _disk_record(connection, sequence, index._memory[1]["units"])
 
 
-def _read_background(index, key, observation, calibration, *, use_source=False):
+def _read_background(index, key, observation, calibration):
     frame = index._frames.get(key)
     if frame is None and index.path is not None:
         try:
             frame = load_image(replay_frame_path(index.path, key))
         except (OSError, ValueError, cv2.error):
             pass
-    if frame is None and use_source:
+    if frame is None:
         try:
             frame = _source_background(observation, calibration, index.video)
         except (OSError, ValueError, KeyError, TypeError, cv2.error):
@@ -411,7 +411,7 @@ def read_replay_scene(index, step_index):
                     raise ReplayError("Replay screenshot is outside its event history")
                 selected = _read_observation(index, key[1])
                 captured = _scene(index, step, selected, selected_frame=True)
-                frame = _read_background(index, key, selected, captured["calibration"], use_source=True)
+                frame = _read_background(index, key, selected, captured["calibration"])
                 if frame is not None:
                     captured.update(observation=observation, display_observation=selected, background=frame,
                                     background_source=selected["observation_source"])
@@ -420,9 +420,7 @@ def read_replay_scene(index, step_index):
                 pass
         key = observation["calibration_version"], sequence
         scene["display_observation"] = observation
-        scene["background"] = _read_background(index, key, observation, scene["calibration"],
-            use_source=(step["kind"] == "registration" or "replay_frame" in event
-                        or event.get("reconstructed_from_source", False)))
+        scene["background"] = _read_background(index, key, observation, scene["calibration"])
         if scene["background"] is not None:
             scene["background_source"] = observation["observation_source"]
         if scene["background"] is None:

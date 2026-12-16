@@ -42,7 +42,7 @@ def _obstacles(scene, unit, order, rules, cancel):
         engine = unit['unit_kind'] == 'war_engine' and kind == 'obstacle'
         double = order == 'double' and (kind == 'obstacle' or
                                          kind == 'difficult' and 'pathfinder' not in rules)
-        if engine or kind == 'blocking' or double and not fly:
+        if engine or kind == 'blocking' or double:
             triangles = g.triangles(item['polygon_mm'], cancel=cancel)
             if triangles is None:
                 return

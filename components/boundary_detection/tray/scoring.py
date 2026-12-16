@@ -138,14 +138,18 @@ class TrayScorer:
         polygon, image_polygon, visible_fraction, visible_work_area = polygons
         points = self.all_points if exact else self.points
         coverage, fill, iou = self.mask_scores(center, angle, points, visible_work_area)
+        metrics = dict(mask_coverage=coverage, mask_fill=fill, mask_iou=float(iou),
+                       visible_fraction=visible_fraction, center_work=np.asarray(center).tolist(),
+                       angle_deg=float(np.degrees(angle) % 180), corners_work=polygon.tolist())
+        if method == "stable_reuse":
+            # Only refresh current work-view evidence. The original geometry is the cache key.
+            return dict(metrics, score=fit_score("mask", fill, iou, 0.0, 0.0),
+                        edge_support=None, edge_support_per_side=None, corner_support=None), visible_work_area
         evidence = (self.edge_evidence(polygon) if method != "mask" else
                     dict(edge_support=0.0, edge_support_per_side=[0.0] * 4, corner_support=0.0))
         score = fit_score(method, fill, iou, evidence["edge_support"], evidence["corner_support"])
-        return {"method": method, "score": score, "mask_coverage": coverage, "mask_fill": fill,
-                "mask_iou": float(iou), "visible_fraction": visible_fraction,
-                **evidence,
-                "center_work": np.asarray(center).tolist(), "angle_deg": float(np.degrees(angle) % 180),
-                "corners_work": polygon.tolist(), "corners_image": image_polygon.tolist(),
+        return {"method": method, "score": score, **metrics, **evidence,
+                "corners_image": image_polygon.tolist(),
                 "corners_plane": transform_points(polygon, self.view["work_to_plane"]).tolist(),
                 "center_plane": transform_points(center, self.view["work_to_plane"]).tolist(),
                 "provenance": provenance}, visible_work_area

@@ -52,6 +52,10 @@ class Episode:
     retired: bool = False
     dormant: bool = False
 
+    def final_retry_dispatched(self):
+        return (self.token is not None and self.token.kind == "retry"
+                and self.next_index > len(self.deadlines))
+
 
 class ExperimentalRecovery(AutomaticRecovery):
     def __init__(self, session, delays, review_candidate_ttl, *, dormant_stop_propagation=False):
@@ -193,7 +197,14 @@ class ExperimentalRecovery(AutomaticRecovery):
         if uid in self.episodes:
             self._end(uid, "deactivated")
 
-    def _retire_batch(self, reason):
+    def _enter_dormancy(self, uid, token):
+        episode = self.episodes[uid]
+        episode.dormant = episode.retired = True
+        self._session.data.tracking[uid].usable_streak = 0
+        self._phase(uid, "dormant", "Automatic retry budget exhausted")
+        self._event(uid, "dormant_enter", "retry_budget_exhausted", token=token)
+
+    def _retire_batch(self, reason, *, pause=False):
         batch = self.batch
         if batch is None:
             return
@@ -202,13 +213,18 @@ class ExperimentalRecovery(AutomaticRecovery):
         self.batch = None
         for uid in batch["unit_ids"]:
             if self.current_attempt({"automatic_request": batch}, uid):
-                self._finish(uid, reason)
-                self._phase(uid, "manual", reason)
+                # A B08 pause cancels the result, not the cost of a dispatched retry.
+                exhausted = pause and self.episodes[uid].final_retry_dispatched()
+                token = self._finish(uid, reason)
+                if exhausted:
+                    self._enter_dormancy(uid, token)
+                else:
+                    self._phase(uid, "manual", reason)
 
     def observe(self, recovered_reason="recovered_same_id"):
         # Administrative reconciliation may run on a redraw. It can never arm a timer.
         failed = self._failed()
-        for uid in self._b08_failure_times.keys() - failed:
+        for uid in sorted(self._b08_failure_times.keys() - failed):
             del self._b08_failure_times[uid]
         if self.batch:
             batch = self.batch
@@ -216,7 +232,7 @@ class ExperimentalRecovery(AutomaticRecovery):
                        if not target["manual_only"] and batch["unit_decisions"].get(target["unit_id"]) != "removed"}
             if failed != targets:
                 self._retire_batch("missing_set_changed")
-        for uid in self.episodes.keys() - failed:
+        for uid in sorted(self.episodes.keys() - failed):
             state = self._session.data.tracking.get(uid)
             self._end(uid, recovered_reason if state and state.active else "deactivated")
 
@@ -270,7 +286,7 @@ class ExperimentalRecovery(AutomaticRecovery):
         if not self.enabled or not session.registration_locked:
             return
         if session.calibration.active:
-            for uid in self._failed() - self.episodes.keys():
+            for uid in sorted(self._failed() - self.episodes.keys()):
                 self._b08_failure_times.setdefault(uid, stamp)
             return
         self.main_ready = True
@@ -383,17 +399,12 @@ class ExperimentalRecovery(AutomaticRecovery):
                     outcome = "manual" if row.get("candidate_id") is not None else "no_match"
             record = self.records[uid]
             record["diagnostics"] = _search_diagnostics(row)
-            episode = self.episodes[uid]
-            exhausted = (episode.token.kind != "operator_no" and bool(self.offsets)
-                         and episode.next_index > len(self.offsets))
+            exhausted = self.episodes[uid].final_retry_dispatched()
             if exhausted and outcome == "review":
                 outcome = "exhausted_candidate"
             token = self._finish(uid, reason, request["metadata"], outcome=outcome)
             if exhausted:
-                episode.dormant = episode.retired = True
-                state.usable_streak = 0
-                self._phase(uid, "dormant", "Automatic retry budget exhausted")
-                self._event(uid, "dormant_enter", "retry_budget_exhausted", token=token)
+                self._enter_dormancy(uid, token)
             else:
                 if candidate is not None:
                     candidate.owner_releases = True
@@ -471,13 +482,13 @@ class ExperimentalRecovery(AutomaticRecovery):
 
     def invalidate(self, reason, *, reset=False):
         self.main_ready = False
-        self._retire_batch(reason)
+        self._retire_batch(reason, pause=not reset)
         for uid, episode in list(self.episodes.items()):
             if reset:
                 self._end(uid, "administrative_" + reason.lower().replace(" ", "_"))
             else:
                 self._finish(uid, reason)
-                episode.retired = True
+                # B08 discards offers and tokens, never deadlines or dispatched attempt costs.
                 self._detach(uid)
                 self._phase(uid, "dormant" if episode.dormant else "manual", reason)
         if reset:

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from .units import UnitRoster
-from .base_sizes import infer_dimensions
+from .base_sizes import infer_dimensions, split_base_notes
 
 
 _HEADER = re.compile(r"^(?P<name>.+?)\s+Sp\s+Me\s+Sh\s+De\s+US\s+Att\s+Ne\s+Ht\s+Pts$")
@@ -20,7 +20,6 @@ _PROFILE = re.compile(
 )
 _OPTION = re.compile(r"^(?P<label>.+?)\s+\[(?P<points>\d+)\]$")
 _PROFILE_PRICE = re.compile(r"\s*\[\d+\]$")
-_BASE_SIZE = re.compile(r"\s*\bBase Size\s*:", re.I)
 _PROFILE_ROLE = re.compile(r"^(?:Champion|Core|Aux|Auxiliary|Support|Specialist|Warlord|Commander|Hero)(?=\s|\(|$)")
 _PROFILE_FIELDS = re.compile(r"(?:\s+(?:\d+(?:\.\d+)?\+?|(?:\d+|-)/(?:\d+|-)|-)){2,}(?=\s|$)")
 _PROFILE_TYPE = re.compile(
@@ -31,6 +30,7 @@ _PROFILE_TYPE = re.compile(
 _WEAPON = re.compile(r'^(.+?)\s*\((\d+(?:\.\d+)?)\s*["\u201d\u2033]\)$')
 _TOTALS = {"units": r"Total Units:\s*(\d+)", "points": r"Total Points:\s*(\d+)",
            "unit_strength": r"Total Unit Strength:\s*(\d+)"}
+_TOTAL_ROW = re.compile(r"(?:(?:" + "|".join(_TOTALS.values()) + r")\s*)+")
 _APPENDIX_HEADERS = {
     "Command Order Target Description": "command_orders",
     "Special Rule Description": "special_rules",
@@ -38,6 +38,7 @@ _APPENDIX_HEADERS = {
     "Artefact Description": "artefacts",
 }
 _SPELL_RANGE = re.compile(r'Range:\s*(\d+(?:\.\d+)?)\s*["\u201d\u2033]')
+_TARGET_TOKEN = re.compile(r"Friendly|Enemy|Self|CC|Any", re.I)
 
 
 def _split_rules(text):
@@ -62,8 +63,10 @@ def _split_rules(text):
 def _details(lines):
     rules, traits, options, weapons, unparsed = [], [], [], [], []
     section = None
+    lines, _ = split_base_notes(lines)
     for line in lines:
-        line = " ".join(line.split())
+        if not line:
+            continue
         if line.startswith("Special Rules:") or (section is rules and "Traits:" in line):
             content = line.removeprefix("Special Rules:").strip()
             rule_text, separator, trait_text = content.partition("Traits:")
@@ -88,17 +91,7 @@ def _details(lines):
             section.append(line)
         else:
             unparsed.append(line)
-    special_rules = []
-    for rule in _split_rules(" ".join(rules)):
-        # A base note can have a preceding rule on the same line in the PDF.
-        for note in _BASE_SIZE.finditer(rule):
-            prefix = rule[:note.start()]
-            if prefix.count("(") == prefix.count(")"):
-                rule = prefix
-                break
-        if rule:
-            special_rules.append(rule)
-    return {"special_rules": special_rules, "traits": _split_rules(" ".join(traits)),
+    return {"special_rules": _split_rules(" ".join(rules)), "traits": _split_rules(" ".join(traits)),
             "options": options, "weapons": weapons, "unparsed_details": unparsed}
 
 
@@ -131,10 +124,9 @@ def _finish_entry(current):
 def _parse_appendix(lines):
     sections, unparsed = {}, []
     section = record = None
-    for raw in lines:
+    lines = [raw for raw in lines if raw.strip() and not raw.lstrip().startswith("Powered by TCPDF")]
+    for index, raw in enumerate(lines):
         line = " ".join(raw.split())
-        if not line or line.startswith("Powered by TCPDF"):
-            continue
         if line in _APPENDIX_HEADERS:
             section = _APPENDIX_HEADERS[line]
             record = None
@@ -142,9 +134,14 @@ def _parse_appendix(lines):
         # The PDF layout extraction uses wide whitespace between table columns.
         columns = re.split(r"\s{2,}", raw.strip(), maxsplit=2 if section == "command_orders" else 1)
         indent = len(raw) - len(raw.lstrip())
-        is_spell_note = section == "spells" and record is not None and (
-            columns[0].startswith("Range:") or (len(columns) == 1 and indent == label_indent
-                                                and "range" in record and "targets" not in record))
+        is_spell_note = False
+        if section == "spells" and record is not None:
+            # A second column may continue the description or begin the next spell.
+            next_range = index + 1 < len(lines) and lines[index + 1].lstrip().startswith("Range:")
+            is_spell_note = columns[0].startswith("Range:") or (
+                indent == label_indent and "range" in record and "targets" not in record
+                and (len(columns) == 1 or not next_range and
+                     all(_TARGET_TOKEN.fullmatch(token.strip()) for token in columns[0].split(","))))
         if is_spell_note:
             if columns[0].startswith("Range:"):
                 record["range"] = columns[0].removeprefix("Range:").strip()
@@ -181,6 +178,9 @@ def _parse_pages(pages, *, side=None):
             if not line:
                 continue
             if done:
+                if _HEADER.fullmatch(line) or _PROFILE.fullmatch(line) or _TOTAL_ROW.fullmatch(line):
+                    raise ValueError(f"Additional army table after totals at page {page_number}, line {line_number}. "
+                                     "Supply each army list as a separate PDF.")
                 appendix_lines.append(raw)
                 continue
             totals = {key: int(match[1]) for key, pattern in _TOTALS.items()

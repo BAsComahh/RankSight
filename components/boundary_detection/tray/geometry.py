@@ -3,16 +3,23 @@
 import cv2
 import numpy as np
 
-from components.homography.geometry import transform_points
+from components.homography.geometry import homography_matrix, transform_points
 
 
 def make_work_view(image, mask, size, image_to_plane, max_size, margin):
     ys, xs = np.nonzero(mask)
     bbox = np.array([[xs.min(), ys.min()], [xs.max(), ys.min()],
                      [xs.max(), ys.max()], [xs.min(), ys.max()]], dtype=float)
-    mapping = np.eye(3) if image_to_plane is None else np.asarray(image_to_plane, dtype=float)
-    if mapping.shape != (3, 3) or not np.isfinite(mapping).all() or np.linalg.slogdet(mapping)[0] == 0:
-        raise ValueError("image_to_plane must be a finite invertible 3x3 matrix")
+    mapping = np.eye(3)
+    if image_to_plane is not None:
+        invalid = "image_to_plane must be a finite invertible 3x3 matrix"
+        mapping = homography_matrix(image_to_plane, message=invalid)
+        magnitude = np.abs(mapping).max()
+        if magnitude == 0:
+            raise ValueError(invalid)
+        mapping = mapping / magnitude
+        if np.linalg.slogdet(mapping)[0] == 0:
+            raise ValueError(invalid)
     divisors = bbox @ mapping[2, :2] + mapping[2, 2]
     if not ((divisors > 0).all() or (divisors < 0).all()):
         raise ValueError("Mask bounding box crosses the calibration horizon")

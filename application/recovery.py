@@ -1,6 +1,7 @@
 """Owner-thread recovery drafts; inference stays on the shared serial worker."""
 from copy import deepcopy
 from time import perf_counter
+from types import MappingProxyType
 
 from components.tracking.recovery import RecoveryCandidate
 from components.homography import transform_points
@@ -14,6 +15,7 @@ class Recovery:
         self._sample = sample
         self.candidate_generation = 0
         self.preview_revision = 0
+        self._published_preview = None
         self.active = self.committing = False
         self._candidate = self._preview = self.pending_prompt = self.pending_binding = None
         self._candidate_is_manual_mask = False
@@ -23,11 +25,20 @@ class Recovery:
         self.note = "Use Points, Rectangle, or Four corners to mark the unit, then click or drag its ID to confirm."
 
     def snapshot(self):
-        return freeze({
+        return MappingProxyType({
             "active": self.active, "busy": self.busy, "committing": self.committing,
             "candidate_generation": self.candidate_generation, "preview_revision": self.preview_revision,
-            "preview": self._preview, "review_unit_id": self.review_unit_id, "labels": self.labels(), "note": self.note,
+            "preview": self._published_preview, "review_unit_id": self.review_unit_id,
+            "labels": tuple(self.labels()), "note": self.note,
         })
+
+    @property
+    def scope(self):
+        return self._session.generation, self._session.data.board.calibration_version
+
+    def _candidate_current(self):
+        return (self.active and not self._session.calibration.active and self._candidate is not None
+                and self._candidate.scope == self.scope)
 
     def owns_candidate(self, candidate):
         return candidate is self._candidate
@@ -44,6 +55,7 @@ class Recovery:
 
     def _set_preview(self, preview):
         if preview is not self._preview:
+            self._published_preview = freeze(preview)
             self._preview = preview
             self.preview_revision += 1
 
@@ -56,6 +68,8 @@ class Recovery:
 
     @command
     def open(self, unit_id=None, *, manual=False):
+        if self._session.calibration.active:
+            raise ValueError("Finish table recalibration before opening recovery.")
         if (self._session.closed or not self._session.registration_locked or not self._session.worker.tracker_initialized
                 or self._session.model_failed):
             raise ValueError("Manual recovery requires a registered, running EdgeTAM session.")
@@ -120,7 +134,7 @@ class Recovery:
 
     @command
     def select_unit(self, unit_id):
-        if self.busy or unit_id not in self.labels():
+        if not self.active or self._session.calibration.active or self.busy or unit_id not in self.labels():
             return CommandReceipt("rejected", self.note)
         switched_manual = self.manual_target not in (None, unit_id)
         if switched_manual:
@@ -181,11 +195,11 @@ class Recovery:
             if not positive:
                 self.note = "Start a candidate with a positive point."
                 return CommandReceipt("rejected", self.note)
-            self._candidate = RecoveryCandidate()
+            self._candidate = RecoveryCandidate(self.scope)
             self._candidate_target_revisions = dict(self._session.worker.target_revisions)
             kind = "recovery_seed"
         else:
-            if self._preview is None:
+            if self._preview is None or not self._candidate_current():
                 self.note = "Clear / Retry to create a new candidate."
                 return CommandReceipt("rejected", self.note)
             kind = "recovery_point"
@@ -214,7 +228,7 @@ class Recovery:
         self.candidate_generation += 1
         self.review_unit_id = None
         self._set_preview(None)
-        self._candidate = RecoveryCandidate()
+        self._candidate = RecoveryCandidate(self.scope)
         self._candidate_is_manual_mask = True
         self._candidate_target_revisions = dict(self._session.worker.target_revisions)
         self.pending_prompt = {"kind": "recovery_seed_mask", "snapshot": snapshot, "mask": mask}
@@ -224,7 +238,7 @@ class Recovery:
 
     @command
     def bind(self, unit_id, candidate_generation):
-        if candidate_generation != self.candidate_generation or not self.active:
+        if candidate_generation != self.candidate_generation or not self._candidate_current():
             raise ValueError("Recovery candidate changed; review the current candidate before confirming.")
         if not self.committing and self._candidate is not None and self._candidate.cancelled.is_set():
             self._invalidate_candidate()
@@ -255,6 +269,9 @@ class Recovery:
         self._invalidate_candidate(f"Recovery failed because {reason}. Draw a new candidate or cancel.")
 
     def take_request(self):
+        if (self.pending_prompt is not None or self.pending_binding is not None) and not self._candidate_current():
+            self._invalidate_candidate("Calibration or session changed. Start a new recovery.")
+            return None
         if self.pending_prompt is not None:
             pending, self.pending_prompt = self.pending_prompt, None
             snapshot = pending["snapshot"]
@@ -276,6 +293,9 @@ class Recovery:
             observed = data.current.prediction_metadata
             tracked_frame = session.worker.tracker.source_frame
             candidate_frame = self._candidate.backend.source_frame
+            if observed is not None and observed.get("calibration_version") != self._candidate.scope[1]:
+                self._reject_pending_binding("the tracking calibration changed")
+                return None
             if observed is None or observed["frame_index"] != tracked_frame or tracked_frame < candidate_frame:
                 source_frame = session.source.frame_index
                 if source_frame > tracked_frame:
@@ -298,7 +318,7 @@ class Recovery:
         return None
 
     def for_propagation(self):
-        return self._candidate if self.active and self._preview is not None and not self.busy else None
+        return self._candidate if self._candidate_current() and self._preview is not None and not self.busy else None
 
     def accept(self, request, prediction, error=None):
         candidate = request.get("recovery_candidate")

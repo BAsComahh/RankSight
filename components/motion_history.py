@@ -91,13 +91,6 @@ class _PoseRecorder:
         points = transform_points(original["corners_source"], current["source_to_plane"])
         return points[1:3] - points[:2]
 
-    @classmethod
-    def _axis_in_frame(cls, original, current):
-        if cls._compatible(original, current):
-            delta = cls._projected_edges(original, current)[original["axis_edge_index"]]
-            return degrees(atan2(delta[1], delta[0])) % current["axis_period_deg"]
-        return original["axis_deg"]
-
 _RECOVERIES = ("manual_recovery", "reviewed_recovery", "automatic_recovery")
 _POSE_KINDS = ("registration", "observation", "recalibration", *_RECOVERIES)
 
@@ -464,8 +457,6 @@ class MotionRecorder(_PoseRecorder):
             self._at_anchor(state, pose)
             state["window"] = [(pose, score)]
             return event
-        if self._matches_anchor(state, end, pose):
-            self._at_anchor(state, pose)
         cutoff = stamp - self.settle_seconds - self.max_settle_gap_seconds
         while window[0][0]["timestamp_seconds"] < cutoff - _EPSILON:
             window.pop(0)

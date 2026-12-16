@@ -1,6 +1,6 @@
 # RankSight Qt 注册与 Live 控制台
 
-2026-12-09 退役运行期 DVMNet 正面估计。注册 F 仍可保存和恢复。直播右侧 A／B 列表保留 Estimated 和待审核候选。缺失单位在正常传播中重新出现原 ID 的有效 mask 时恢复追踪并清掉提示，查询在取得有效托盘后恢复。
+2026-12-09 退役运行期 DVMNet 正面估计。注册 F 仍可保存和恢复。直播右侧 A／B 列表保留 Estimated 和待审核候选。缺失单位须在源帧和时间都向前推进的主传播中连续取得 3 次可用观测，才按原 ID 恢复追踪并清掉提示。写入错误锁仍需显式恢复成功。查询在取得有效托盘后恢复。
 
 Live 工具栏右侧 `···` 更多菜单中的 **Debug snapshot** 会暂停视频并保留当刻已接纳状态，画布同步显示当前 mask、托盘、地形与名牌，且可通过工具栏的 叠加层工具条即时切换。点 **Save snapshot** 默认保存到 `outputs/debug/instance_*/frame_*/`，按本局注册实例分组；自定义 `--output-dir` 时保存在该目录下的 `debug/instance_*/frame_*/`。界面显示完整路径。`frame.png` 与 `source.png` 是当前拉正图和原图，`mask_frame.png`、`geometry_frame.png` 分别对应 mask 和托盘的观测帧。每个对象一张二值 mask，`snapshot.json` 提供对应的源帧号／时刻、托盘坐标、拟合诊断、单位绑定、追踪状态和标定。**Resume Live** 或 Esc 返回 Live，视频从暂停位置继续。
 
@@ -16,8 +16,8 @@ Qt 是桌面视频客户端。它通过 MatchApplication 提供注册及存档�
 
 ```powershell
 # 在项目根目录运行（先按根目录 README 安装适合目标 GPU 的 PyTorch，再安装项目依赖）：
-& 'C:\Users\vasco\miniconda3\envs\RankSight\python.exe' -m pip install -r requirements.txt
-& 'C:\Users\vasco\miniconda3\envs\RankSight\python.exe' -m frontend.qt 'inputs\Ja5-2RIOBXU_full.mp4' --start 3600
+python -m pip install -r requirements.txt
+python -m frontend.qt 'inputs\Ja5-2RIOBXU_full.mp4' --start 3600
 ```
 
 完整视频为 9:35:57、1080p／60fps，已下载到 inputs，来源见 [记录](../../inputs/Ja5-2RIOBXU_full.source.json)，大视频不进入 Git。前半小时是待机画面，示例从 01:00:00 的该场第一回合开始，单位比原 02:30:00 片段分散；`--start` 为完整视频中的秒数，原片段仍可使用。
@@ -47,7 +47,7 @@ A／B 类型列表使用最小 48 px 高的紧凑条目，上方优先显示兵�
 8. 点 Distance／D 再点第二个单位，inch／mm 数值显示在最近点连线中点；等待或失败原因及 Done 留在控制栏。Live 的 LOS／L 在观察者托盘四周显示方向箭头，点其中一个作为本次查询的正面，即可同时查看所有敌方托盘。可随时换箭头，暂停时也会重新计算；在画布或 Live Units 点另一个单位会切换观察者并要求重选正面，点同一单位保留查询。按住箭头跨越多次观测，松开时仍使用按下那一刻的方向。绿色托盘与证据线表示可见，红色托盘表示遮挡，灰色托盘表示缺有效 Height，琥珀色表示不确定。场景缺少有效托盘时，候选可见敌军显示为琥珀色并隐藏证据线；已判定遮挡的敌军仍显示红色。LOS 期间隐藏信息卡和引线，四个方向箭头保留。底部 40 px 单行栏显示摘要和 Done，悬停预览结果和观测时间。LOS、Distance 和 Move 有明细或警告时，点 Details 可滚动查看、选择和复制全文。按 Esc 先关闭明细，再按一次退出工具。使用遮挡态的 LOS 目标保留结果颜色和填充，边框改为虚线；Distance 在底栏标示遮挡态并提供警告。Move／V 默认 Advance，用四箭头临时指定正面，隐藏信息卡和引线。底栏向上展开七种命令，切换命令保留正面，换单位保留命令并重选正面。Details 按单位、命令和查询轮次区分结果，同轮刷新等待时保留上次明细和观测时间。悬停青色区域可看琥珀色目的托盘、亮色正面、路径和转向点。Change Facing 按指针方向选择，中心 10 mm 内吸附初始方向。遮挡态标示 occluded，场景缺少托盘时显示 incomplete 及琥珀色虚线轮廓。每段直线的可落地区间连续，转向站和角度采用有限采样。默认按 12.7 mm 设站，7.5° 扫描并在突变处细分至 3.75°。Advance 默认每个位置与朝向格只扩展一个二转站，未着色区域可能有漏采路径。工作线程打包的只读 `SpanBatch` 直接用于批量投影，每个凸多边形独立填入并集。悬停优先选择包含指针的托盘，再比较中心距离、路径长度和转向次数，只还原胜出区间的路径。空区间时不显示悬停托盘。预览不移动正式单位，不写历史。Charge 延后，Offline 仅提供 Distance。
 9. Done／Esc 退出当前工具，保留单位选择；Select 模式下 Esc、Clear selection、Q／Space 或点空白清除选择。mask／托盘开关独立于选择状态。菜单、查询和信息展示期间源播放／追踪／历史继续；测距连线、Move 占地并集与悬停路径仅在观测匹配时显示。等待新结果时，40 px 单行底栏显示查询状态，已打开的 Details 保留同轮上次结果及其观测时间。
 
-Live 控制台沿用 [半环原型](../../docs/ui-archive/unit-radial-console.html)和[用户设计截图](../../docs/ui-archive/unit-info-reference.png)的布局。点 `Info` 或 `Unit information` 时，在舞台右侧停靠展开 `UnitInfoPanel`（优先覆盖右侧黑边、空间不足时再左移或压缩棋盘；内含共享横排属性条、完整军表只读详情、A／B 分段阵营选择、多行自动换行特殊规则与自定义下拉／复选控件，并随当前选中单位自动切换，关闭或 `Esc` 后恢复原有右侧提示栏）；2026-11-13 接入的其余辅助流程包括：Correct 或 Recover units 进入隔离恢复，操作对齐注册页，支持 `Points`（正／负点）、`Rectangle`（半透明拖拽）与 `Four corners`（四点凸四边形，右键／`Ctrl+Z` 撤未完成顶点）生成黄色候选，并使用统一的图层开关；右侧 `RecoveryPanel` 使用独立列表信号保持拖拽稳定，支持直接点击原 ID 卡片、拖到候选上（悬停绿框高亮）或点击工具栏 `Confirm <ID>` 确认，自动候选仍支持 `Correct`／`No`，`Clear / Retry`／`Back to Live` 保留原追踪。候选时间显示在工具栏，确认等待核心完成对齐后生效；轻微贴边重叠自动裁去不占正常单位像素，实质重叠则提示具体冲突单位并保留当前候选草稿。B08 的 Recalibrate 在连续原视频上选择四角并提交尺寸，Cancel 保留原标定；注册期保存的地形会在舞台中按类别半透明绘制；`···` 菜单中的 Debug snapshot 在播放期暂停源时钟与结果接纳、显示当前叠加层以导出对齐帧、mask 与托盘诊断包。Replay 替换主画面为深色毫米棋盘，顶部与工具栏清晰显示 `REPLAY` 徽标、当前步数、时间轴滑块（支持直接点击／拖拽跳步、按阵营着色的步骤刻度及悬停／拖拽预览）、`Overlays`／`Trays`／`Labels` 开关、时间戳、标定版本及无位置单位提示；Previous／Next 或 A／D 切步，Refresh 保持事件，Cancel／Esc 返回最新实况。上述流程中 tick、追踪和历史继续；观众窗口及 What-if 尚未实现。
+Live 控制台沿用 [半环原型](../../docs/ui-archive/unit-radial-console.html)和[用户设计截图](../../docs/ui-archive/unit-info-reference.png)的布局。点 `Info` 或 `Unit information` 时，在舞台右侧停靠展开 `UnitInfoPanel`（优先覆盖右侧黑边、空间不足时再左移或压缩棋盘；内含共享横排属性条、完整军表只读详情、A／B 分段阵营选择、多行自动换行特殊规则与自定义下拉／复选控件，并随当前选中单位自动切换，关闭或 `Esc` 后恢复原有右侧提示栏）；2026-11-13 接入的其余辅助流程包括：Correct 或 Recover units 进入隔离恢复，操作对齐注册页，支持 `Points`（正／负点）、`Rectangle`（半透明拖拽）与 `Four corners`（四点凸四边形，右键／`Ctrl+Z` 撤未完成顶点）生成黄色候选，并使用统一的图层开关；右侧 `RecoveryPanel` 使用独立列表信号保持拖拽稳定，支持直接点击原 ID 卡片、拖到候选上（悬停绿框高亮）或点击工具栏 `Confirm <ID>` 确认，自动候选仍支持 `Correct`／`No`，`Clear / Retry`／`Back to Live` 保留原追踪。候选时间显示在工具栏，确认等待核心完成对齐后生效；自动搜索要求每个邻体的双向重叠比例及占用并集占候选的比例均严格 `< 0.20`，消融参数 `--auto-recovery-overlap 0.0` 恢复单像素拒绝。写回前裁去轻微贴边重叠，实质重叠则提示具体冲突单位并保留当前候选草稿。B08 的 Recalibrate 在连续原视频上选择四角并提交尺寸，Cancel 保留原标定；注册期保存的地形会在舞台中按类别半透明绘制；`···` 菜单中的 Debug snapshot 在播放期暂停源时钟与结果接纳、显示当前叠加层以导出对齐帧、mask 与托盘诊断包。Replay 替换主画面为深色毫米棋盘，顶部与工具栏清晰显示 `REPLAY` 徽标、当前步数、时间轴滑块（支持直接点击／拖拽跳步、按阵营着色的步骤刻度及悬停／拖拽预览）、`Overlays`／`Trays`／`Labels` 开关、时间戳、标定版本及无位置单位提示；Previous／Next 或 A／D 切步，Refresh 保持事件，Cancel／Esc 返回最新实况。上述流程中 tick、追踪和历史继续；观众窗口及 What-if 尚未实现。
 
 右侧 A／B 列表显示在场单位的跟踪状态，并在待审核时标明候选。选择列表单位只是查看信息，不确认恢复，也不重新绑定；侧栏底部另提供进入恢复视图的快捷按钮。信息卡和视频单位名不重复显示这些标签，后端来源及规则警告保留。
 
