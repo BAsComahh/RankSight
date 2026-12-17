@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from components.homography.geometry import transform_points
-from components.replay_frames import replay_frame_score
+from .geometry import replay_frame_score
 from ..geometry import rectangle_corners
 from .detector import TrayConfig, fit_tray, mask_accepted, rescore_reuse
 from .temporal import TrayStability, describe_mask
@@ -109,6 +109,7 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
                 if initial is not None:
                     tray = deepcopy(prior)
                     tray.update(scores, method="stable_reuse", acceptance="mask_fill",
+                                tray_source="stable_reuse", needs_review=prior.get("needs_review"),
                                 fit_method=prior.get("fit_method", prior["method"]),
                                 observation_frame_index=source_frame, reuse_check=check)
                     trays[object_id] = tray
@@ -130,7 +131,8 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
             result = fit_tray(frame, mask, size, image_to_plane=mapping, config=config, initial_corners=initial)
             if result["success"]:
                 tray = result["best"]
-                tray.update(cache_context=cache_context, observation_frame_index=source_frame)
+                tray.update(cache_context=cache_context, observation_frame_index=source_frame,
+                            tray_source="fitted", needs_review=result.get("needs_review"))
                 if sample is not None:
                     tray["fit_sample"] = sample
                 if check is not None:

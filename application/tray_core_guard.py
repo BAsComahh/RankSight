@@ -1,11 +1,13 @@
 """Fixed photo cores for ordinary Live EdgeTAM mask publication."""
 from dataclasses import dataclass, replace
-from itertools import combinations
 from math import isfinite
 
 import cv2
 import numpy as np
 
+from components.tracking.tray_core_guard import (
+    CorePolicy, _luma, _matches, _readonly, _relocated, _roi,
+)
 from . import config
 
 
@@ -27,39 +29,6 @@ class TrayCoreReference:
     @property
     def area(self):
         return self.template.size
-
-
-def _roi(bounds):
-    x0, y0, x1, y1 = bounds
-    return np.s_[y0:y1, x0:x1]
-
-
-def _readonly(array):
-    return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
-
-
-def _luma(frame, roi, core):
-    return cv2.cvtColor(frame[roi], cv2.COLOR_BGR2GRAY)[core]
-
-
-def _matches(frame, reference):
-    current = _luma(frame, reference.roi, reference.core).astype(float)
-    if current.std() < config.EDGETAM_TRAY_CORE_MIN_GRAY_STD:
-        return False
-    correlation = np.corrcoef(current, reference.template)[0, 1]
-    if not correlation >= config.EDGETAM_TRAY_CORE_MIN_CORRELATION:
-        return False
-    residual = current - reference.template
-    changed = np.abs(residual - np.median(residual)) > config.EDGETAM_TRAY_CORE_RESIDUAL_THRESHOLD
-    return changed.mean() <= config.EDGETAM_TRAY_CORE_MAX_CHANGED_FRACTION
-
-
-def _relocated(mask, reference):
-    covered = np.count_nonzero(mask[reference.roi] & reference.core)
-    if covered >= config.EDGETAM_TRAY_CORE_RELOCATION_MAX_COVERAGE * reference.area:
-        return False
-    outside = np.count_nonzero(mask) - np.count_nonzero(mask[_roi(reference.tray_bounds)])
-    return outside >= config.EDGETAM_TRAY_CORE_RELOCATION_MIN_OUTSIDE * reference.area
 
 
 def _make_reference(obj, frame, masks, row, corners, frame_index, source_time):
@@ -92,82 +61,10 @@ def _make_reference(obj, frame, masks, row, corners, frame_index, source_time):
                              _readonly(template), frame_index, source_time)
 
 
-def _unique_cores(eligible):
-    unique = {obj: ref.core.copy() for obj, ref in eligible.items()}
-    overlapping = set()
-    for a, b in combinations(eligible.values(), 2):
-        x0, y0 = max(a.bounds[0], b.bounds[0]), max(a.bounds[1], b.bounds[1])
-        x1, y1 = min(a.bounds[2], b.bounds[2]), min(a.bounds[3], b.bounds[3])
-        if x0 >= x1 or y0 >= y1:
-            continue
-        ax, ay = a.bounds[:2]
-        bx, by = b.bounds[:2]
-        a_roi = _roi((x0 - ax, y0 - ay, x1 - ax, y1 - ay))
-        b_roi = _roi((x0 - bx, y0 - by, x1 - bx, y1 - by))
-        shared = a.core[a_roi] & b.core[b_roi]
-        if shared.any():
-            unique[a.object_id][a_roi] &= ~shared
-            unique[b.object_id][b_roi] &= ~shared
-            overlapping.add(frozenset((a.object_id, b.object_id)))
-    return unique, overlapping
-
-
-def apply_tray_core_guard(frame, object_ids, native_masks, references, positive_mask):
-    """Propose publication edits using only pre-edit mask evidence."""
-    rows = {obj: row for row, obj in enumerate(object_ids)}
-    eligible, retired = {}, set()
-    for ref in references:
-        obj = ref.object_id
-        if obj not in rows or _relocated(native_masks[rows[obj]], ref):
-            retired.add(obj)
-        elif _matches(frame, ref):
-            eligible[obj] = ref
-    edits, touched = [], set()
-    transferred = blanked = 0
-    unique, overlapping = _unique_cores(eligible)
-    supported = {obj for obj, ref in eligible.items()
-                 if np.count_nonzero(native_masks[rows[obj]][ref.roi] & unique[obj]) >=
-                 config.EDGETAM_TRAY_CORE_CHALLENGER_MIN_COVERAGE * ref.area}
-    for obj, ref in eligible.items():
-        owner = rows[obj]
-        roi = ref.roi
-        claim = unique[obj] & ~native_masks[owner][roi]
-        if not claim.any():
-            continue
-        positive = None
-        for donor, row in rows.items():
-            if donor == obj:
-                continue
-            challenged = claim & native_masks[row][roi]
-            if not challenged.any():
-                continue
-            if positive is None:
-                positive = positive_mask(obj, roi)
-                if positive.shape != claim.shape or positive.dtype != np.bool_:
-                    raise ValueError("EdgeTAM owner positivity does not match the tray ROI")
-            restore = challenged & positive
-            can_blank = donor in supported and frozenset((donor, obj)) not in overlapping
-            remove = challenged if can_blank else restore
-            count = int(np.count_nonzero(remove))
-            if count:
-                edits.append((owner, row, roi, restore, remove))
-                restored = int(np.count_nonzero(restore))
-                transferred += restored
-                blanked += count - restored
-                touched.update((obj, donor))
-    masks = native_masks
-    if edits:
-        masks = native_masks.copy()
-        for owner, donor, roi, restore, remove in edits:
-            masks[owner][roi][restore] = True
-            masks[donor][roi][remove] = False
-    return masks, {"touched_ids": sorted(touched), "retired_ids": sorted(retired),
-                   "transferred_pixels": transferred, "blanked_pixels": blanked}
-
-
 class TrayCoreLedger:
     """Owner-thread references scoped to one generation and rectified pixel grid."""
-    def __init__(self):
+    def __init__(self, policy: CorePolicy | None = None):
+        self.policy = policy or CorePolicy.from_settings(vars(config))
         self.clear()
 
     def clear(self):
@@ -232,7 +129,7 @@ class TrayCoreLedger:
                 continue
             if obj in touched_ids:
                 continue
-            if ref is not None and (not self._live(ref, frame_index, source_time) or _relocated(masks[row], ref)):
+            if ref is not None and (not self._live(ref, frame_index, source_time) or _relocated(masks[row], ref, self.policy)):
                 refs.pop(obj)
                 ref = None
             tray = trays.get(obj, {})
@@ -250,7 +147,7 @@ class TrayCoreLedger:
                 reference = _make_reference(obj, frame, masks, row, corners, frame_index, source_time)
                 if reference is not None:
                     refs[obj] = reference
-            elif tuple(map(tuple, corners)) == ref.corners and _matches(frame, ref):
+            elif tuple(map(tuple, corners)) == ref.corners and _matches(frame, ref, self.policy):
                 refs[obj] = replace(ref, frame_index=frame_index, source_time=source_time)
         self.scope, self.references, self.last_intervention = scope, refs, dirty
         self.last_observation = frame_index, source_time

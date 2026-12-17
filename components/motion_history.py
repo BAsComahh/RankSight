@@ -12,7 +12,7 @@ SOURCE_COORDINATE_BASIS = "source_image_pixels"
 
 class _PoseRecorder:
     def __init__(self, *, position_tolerance_mm=10.0, rotation_tolerance_deg=10.0, settle_seconds=5.0,
-                 position_settle_mm=4.0, rotation_settle_deg=4.0):
+                 position_settle_mm=10.0, rotation_settle_deg=5.0):
         for name, value in (("position tolerance", position_tolerance_mm),
                             ("rotation tolerance", rotation_tolerance_deg), ("settle time", settle_seconds),
                             ("position settle tolerance", position_settle_mm),
@@ -102,9 +102,11 @@ def _axis_delta(start, end, period):
 class MotionRecorder(_PoseRecorder):
     """Record one maneuver between settled poses of the same physical unit."""
 
+    settle_policy = None  # Pre-policy checkpoint instances lack this attribute.
+
     def __init__(self, *, position_tolerance_mm=30.0, rotation_tolerance_deg=30.0,
-                 settle_seconds=5.0, position_settle_mm=4.0, rotation_settle_deg=4.0,
-                 max_settle_gap_seconds=3.0, min_settle_samples=3):
+                 settle_seconds=5.0, position_settle_mm=10.0, rotation_settle_deg=5.0,
+                 max_settle_gap_seconds=3.0, min_settle_samples=3, settle_policy="longest_valid_suffix"):
         super().__init__(position_tolerance_mm=position_tolerance_mm, rotation_tolerance_deg=rotation_tolerance_deg,
                          settle_seconds=settle_seconds, position_settle_mm=position_settle_mm,
                          rotation_settle_deg=rotation_settle_deg)
@@ -115,12 +117,19 @@ class MotionRecorder(_PoseRecorder):
             raise ValueError("Motion settling requires at least two distinct samples")
         self.max_settle_gap_seconds = float(max_settle_gap_seconds)
         self.min_settle_samples = min_settle_samples
+        # None preserves the unversioned whole-window policy during archive rebuilds.
+        if settle_policy not in (None, "longest_valid_suffix"):
+            raise ValueError("Unsupported motion settling policy")
+        self.settle_policy = settle_policy
 
     @property
     def parameters(self):
-        return {name: getattr(self, name) for name in (
+        parameters = {name: getattr(self, name) for name in (
             "position_tolerance_mm", "rotation_tolerance_deg", "settle_seconds",
             "position_settle_mm", "rotation_settle_deg", "max_settle_gap_seconds", "min_settle_samples")}
+        if self.settle_policy is not None:
+            parameters["settle_policy"] = self.settle_policy
+        return parameters
 
     @property
     def has_active(self):
@@ -265,19 +274,21 @@ class MotionRecorder(_PoseRecorder):
                 and abs(self._pair_axis_delta(first, second, plane))
                 <= self.rotation_settle_deg + _EPSILON)
 
-    def _window_accepts(self, window, pose):
+    def _trim_window(self, window, pose):
+        """Extend a valid suffix backwards until its first incompatible pair."""
         if not window:
-            return True
-        previous = window[-1][0]
-        if pose["timestamp_seconds"] - previous["timestamp_seconds"] > self.max_settle_gap_seconds + _EPSILON:
-            return False
-        for index, (sample, _) in enumerate(window):
-            if not self._close_enough(sample, pose, pose):
-                return False
-            if previous["calibration_version"] != pose["calibration_version"]:
-                if any(not self._close_enough(sample, prior, pose) for prior, _ in window[:index]):
-                    return False
-        return True
+            return
+        recalibrated = window[-1][0]["calibration_version"] != pose["calibration_version"]
+        for i in range(len(window) - 1, -1, -1):
+            sample = window[i][0]
+            # Under an unchanged mapping all existing pairs were already checked.
+            if not self._close_enough(sample, pose, pose) or (recalibrated and any(
+                    not self._close_enough(sample, window[j][0], pose) for j in range(i + 1, len(window)))):
+                if self.settle_policy is None:
+                    window.clear()
+                else:
+                    del window[:i + 1]
+                break
 
     def _representative(self, window):
         current = window[-1][0]
@@ -373,7 +384,7 @@ class MotionRecorder(_PoseRecorder):
         offset = self._pair_axis_delta(anchor, start, pose)
         return abs(offset + self._unwrapped_rotation(state, pose)) <= self.rotation_settle_deg + _EPSILON
 
-    def _event(self, unit_id, state, end, entry, disp, rot, *, reason=None):
+    def _event(self, unit_id, state, end, entry, disp, rot, *, reason=None, window=None):
         self._next_id += 1
         start = state["last_at_anchor"]
         kind = ("translation" if disp > self.position_tolerance_mm + _EPSILON
@@ -397,7 +408,6 @@ class MotionRecorder(_PoseRecorder):
         if reason is not None:
             event.update(interruption_reason=reason, interrupted_source=deepcopy(entry["source"]))
         else:
-            window = state["window"]
             best = self._best_frame(window)
             event.update(settled_since_seconds=window[0][0]["timestamp_seconds"],
                          confirmed_source=deepcopy(state["previous"]["source"]), confirmed_sequence=entry["sequence"],
@@ -424,11 +434,14 @@ class MotionRecorder(_PoseRecorder):
         state.update(last_at_anchor=pose, departed=False, axis_swapped=False)
         state["gap_reasons"].clear()
 
+    def _settled(self, window, stamp):
+        return (len(window) >= self.min_settle_samples
+                and stamp - window[0][0]["timestamp_seconds"] + _EPSILON >= self.settle_seconds)
+
     def _advance(self, unit_id, state, pose, entry, score):
         anchor = state["anchor"]
         window = state["window"]
-        if not self._window_accepts(window, pose):
-            window.clear()
+        self._trim_window(window, pose)
         window.append((pose, score))
         previous = state["previous"]
         self._record_rotation(state["rotation_reference"], previous, pose)
@@ -441,22 +454,32 @@ class MotionRecorder(_PoseRecorder):
                 state["settling_candidate"] = True
 
         stamp = pose["timestamp_seconds"]
-        if len(window) < self.min_settle_samples or stamp - window[0][0]["timestamp_seconds"] + _EPSILON < self.settle_seconds:
+        if not self._settled(window, stamp):
             return None
-        end = self._representative(window)
         state["post_recovery_resettling"] = False
         state["settling_candidate"] = False
         if anchor is None:
-            state["anchor"] = end
+            state["anchor"] = self._representative(window)
             self._at_anchor(state, pose)
             return None
-        disp, rot = self._measure(state, end)
-        if disp > self.position_tolerance_mm + _EPSILON or abs(rot) > self.rotation_tolerance_deg + _EPSILON:
-            event = self._event(unit_id, state, end, entry, disp, rot)
-            state["anchor"] = end
-            self._at_anchor(state, pose)
-            state["window"] = [(pose, score)]
-            return event
+
+        # The full window can establish stability after recovery. A maneuver
+        # needs its own settled suffix strictly after the last anchor sample,
+        # even if recalibration made earlier poses close in the new plane.
+        if state["departed"]:
+            start_frame = state["last_at_anchor"]["frame_index"]
+            suffix = window
+            if window[0][0]["frame_index"] <= start_frame:
+                suffix = [item for item in window if item[0]["frame_index"] > start_frame]
+            if self._settled(suffix, stamp):
+                end = self._representative(suffix)
+                disp, rot = self._measure(state, end)
+                if disp > self.position_tolerance_mm + _EPSILON or abs(rot) > self.rotation_tolerance_deg + _EPSILON:
+                    event = self._event(unit_id, state, end, entry, disp, rot, window=suffix)
+                    state["anchor"] = end
+                    self._at_anchor(state, pose)
+                    state["window"] = [(pose, score)]
+                    return event
         cutoff = stamp - self.settle_seconds - self.max_settle_gap_seconds
         while window[0][0]["timestamp_seconds"] < cutoff - _EPSILON:
             window.pop(0)
@@ -540,6 +563,8 @@ class MotionRecorder(_PoseRecorder):
                         pose["axis_period_deg"] = period
                     if changed_plane and self._axis_swapped(previous, pose):
                         state["axis_swapped"] = True
+                        if self.settle_policy is not None:
+                            state["window"].clear()
             if state is None:
                 anchor = pose if kind == "registration" else None
                 state = dict(previous=pose, anchor=anchor, last_at_anchor=anchor, window=[],

@@ -4,11 +4,17 @@ EdgeTAM现显式开启HF后处理`apply_non_overlapping_constraints=True`：同�
 
 SAM3 在首帧完成点击分割、撤回与 type 绑定，并一次保存 reference。EdgeTAM 接收已注册实例的完整 mask 与 ID，负责 Live 和离线视频传播。
 
+## 模块边界
+
+`dependencies.py` 只处理本地依赖路径，包入口保留 `enable_tracking_dependencies` 和 `create_tracker`。导入所有追踪模块和创建未加载的后端均无需导入应用层、Torch 或 Transformers。`defaults.py` 给出独立调用时的默认值。应用在解析 `RunSpec` 时取得配置覆盖值，向传播、可用性判定和恢复流程传入实际阈值。
+
+加载时核对实际导入的 Transformers 5.18.0 和处理器创建的会话布局。`hf_session.py` 与 SAM3 共用存储、裁剪和诊断。`edgetam_session.py` 负责 EdgeTAM 的稠密行、休眠及恢复事务，`edgetam_checkpoint.py` 读写原有字段。`edgetam_compat.py` 集中离线配置、mask 分数形状、设备和注意力加速。Layer 0 缓存只在一次前向内有效，异常时同样清除。
+
 ## EdgeTAM 单实例手动恢复
 
 视频前端已提供 `Recover units`，交互见 [前端说明](../../frontend/README.md#不停播的手动恢复edgetam)。初始候选由独立 SAM 会话分割，随后共享权重但独立状态的 Edge 会话传播和补点；原实例标签确认后，`update_mask` 用官方 `add_inputs_to_inference_session` 对指定已有 object ID 输入 mask，不重置其他对象。`correct_points` 只处理单对象候选，支持同帧累积及跨帧修正；同帧编辑必须使用同一图像，禁止回退源帧。提交失败仍保留已消费索引，业务层单独隔离目标。
 
-本机 HF 5.18.0 的 mask 输出分数缺少普通解码分支的 object 轴，混合更新会在分数拼接处报错。`edgetam_compat.py` 仅继承并规范该分支的分数形状；不修改安装目录或复制完整 forward。依据为 [HF EdgeTAM 官方用法](https://huggingface.co/docs/transformers/model_doc/edgetam_video)、实际安装源码及 RX 7900 XT 对照短测。
+本机 HF 5.18.0 的 mask 输出分数缺少普通解码分支的 object 轴，混合更新会在分数拼接处报错。分数适配子类仅规范该分支的分数形状；不修改安装目录或复制完整 forward。依据为 [HF EdgeTAM 官方用法](https://huggingface.co/docs/transformers/model_doc/edgetam_video)、实际安装源码及 RX 7900 XT 对照短测。
 
 ## 准备与启动
 
@@ -52,6 +58,14 @@ Live 与离线默认的 EdgeTAM `nominal` 用拉正图中当前 mask 面积除�
 ## Live 固定底座防串占
 
 常规 Live EdgeTAM 主传播默认启用 `EDGETAM_TRAY_CORE_GUARD_ENABLED`。守卫用同帧稳定托盘和当前画面验证旧位置，限制独占底座核心内的掩膜争抢。旧位置发生变化时当帧释放，已接受的参考最多保留 40 源秒。掩膜归属修正作用在原生记忆门控之后、CL06 之前。将配置值设为 `False` 可关闭。 [开关和试验阈值](../../application/config.py) · [验证结果](../../experiments/2026-12-05_arm-c-guard-issue-matrix/REPORT.md#live-default-guard)
+
+### 供体近期记忆实验
+
+`tray_core_guard.py` 根据改动前的原生掩膜逐对记录供体、原主、归还与置空像素数、供体原面积、原主核心面积和独立支撑。应用层 `TrayCoreLedger` 管理有效期和标定范围，`TrayCoreReference` 的序列化路径不变。
+
+`tray_core_donor_memory_skip` 在 Live 与离线默认关闭。策略 v1 要求双方外观匹配、两核心不重叠，供体覆盖自身独占部分达到自身核心面积的 60%。同一对归还量必须同时达到 64 像素、供体原面积的 1% 和原主核心的 2%。不合并不同原主的归还量。纯置空只记日志。
+
+仅在主传播的 `nominal` 或 `seed` 门控及冻结冲突处理后，对仍保留的供体至多删除一次当前稠密帧的完整非条件输出。条件帧、冻结行、候选传播、恢复编辑和守卫出错回退均不触发此实验。当前帧发布掩膜沿用原裁决，后续帧的影响待实测。
 
 ## 单次自动恢复
 

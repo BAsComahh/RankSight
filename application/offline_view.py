@@ -20,6 +20,7 @@ from .contracts import (command, FrameRef, MatchSnapshot, BoardSnapshot, Current
 from .geometry import GeometryQueries
 from .offline import MANIFEST, read_packed_sample, unpack_sample_masks, video_identity
 from .replay import Replay
+from .run_spec import behavioral_identity
 
 
 class OfflineViewer:
@@ -33,6 +34,7 @@ class OfflineViewer:
         manifest = json.loads((path / MANIFEST if path.is_dir() else path).read_text(encoding="utf-8"))
         if manifest.get("version") != 1 or not manifest.get("samples"):
             raise ValueError("Offline archive has no readable samples")
+        behavioral_identity(manifest)
         if manifest["video"] != video_identity(video):
             raise ValueError("The source video does not match this offline archive")
         self.manifest = manifest

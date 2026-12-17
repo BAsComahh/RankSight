@@ -16,6 +16,7 @@ from components.replay_frames import replay_frame_score
 from components.motion_history import MotionRecorder, SOURCE_COORDINATE_BASIS
 from components.registration.units import UnitRoster
 from components.registration.rule_state import RuleState
+from components.tracking.defaults import D05_RECOVERY_CONSECUTIVE_OBSERVATIONS
 from components.tracking.status import UnitTracking, update_tracking, withhold_objects
 
 
@@ -95,7 +96,7 @@ class GameData:
         return {**prediction, "trays": trays}
 
     def accept_observation(self, prediction, frame, metadata, *, disappearance_seconds=None, resume_visible_masks=False,
-                           dormant_ids=()):
+                           dormant_ids=(), recovery_observations=D05_RECOVERY_CONSECUTIVE_OBSERVATIONS):
         """Accept a completed result with its matching image and source time."""
         if disappearance_seconds is not None:
             previous = self.current.prediction_metadata
@@ -107,7 +108,8 @@ class GameData:
             prediction = self._source_geometry(prediction)
         if disappearance_seconds is not None:
             prediction = update_tracking(self.tracking, self.units, prediction, metadata, disappearance_seconds,
-                                         resume_visible_masks=resume_visible_masks, dormant_ids=dormant_ids)
+                                         resume_visible_masks=resume_visible_masks, dormant_ids=dormant_ids,
+                                         recovery_observations=recovery_observations)
         if pending:
             previous = self.current.prediction or {}
             prediction = {**prediction, **{key: previous[key] for key in
@@ -136,7 +138,7 @@ class GameData:
         self.current.prediction_metadata = metadata
         return True
 
-    def accept_geometry(self, prediction, frame, metadata):
+    def accept_geometry(self, prediction, frame, metadata, *, preserve=()):
         """Attach one frame-aligned batch without rewinding the latest masks."""
         removed, awaiting = self.operator_exclusions()
         inactive = set(prediction.get("inactive_ids", ())) | removed
@@ -147,11 +149,22 @@ class GameData:
             state = self.tracking.get(self.units.bindings.get(obj))
             if state is not None and tray.get("observation_kind") != "static_reuse":
                 state.last_accepted_position = dict(corners_mm=deepcopy(tray["corners_plane"]),
+                    tray_source=tray.get("tray_source"), needs_review=tray.get("needs_review"),
                     corners_source=tray.get("corners_source"), center_source=tray.get("center_source"),
                     frame_index=metadata["frame_index"], timestamp_seconds=metadata["timestamp_seconds"],
                     calibration_version=metadata.get("calibration_version"))
         prediction = {**prediction, "geometry_metadata": deepcopy(metadata), "geometry_pending": False}
         current = self.current
+        previous = current.prediction.get("geometry_metadata") or {}
+        if preserve and all(previous.get(key) == metadata.get(key) for key in
+                            ("frame_index", "timestamp_seconds", "calibration_version")):
+            # Preserve newer same-frame edits without turning them into fresh measurements.
+            for key in ("trays", "tray_errors"):
+                prediction[key] = {**prediction.get(key, {}), **{
+                    obj: row for obj, row in current.prediction.get(key, {}).items()
+                    if obj in preserve and obj not in removed and obj not in awaiting}}
+            prediction["inactive_ids"] = sorted((inactive - preserve) | removed)
+            prediction["unavailable_ids"] = sorted((unavailable - preserve) | awaiting)
         timings = dict(current.prediction.get("timings_seconds") or {})
         batch_timings = prediction.get("timings_seconds") or {}
         if "tray_fit" in batch_timings:
@@ -226,7 +239,8 @@ class GameData:
                 if self.history_store is not None:
                     self.history_store.release_active_frames()
 
-    def accept_recovery(self, prediction, frame, metadata, object_id, *, source, disappearance_seconds, method="manual"):
+    def accept_recovery(self, prediction, frame, metadata, object_id, *, source, disappearance_seconds, method="manual",
+                        recovery_observations=D05_RECOVERY_CONSECUTIVE_OBSERVATIONS):
         """Accept one confirmed existing ID; drafts never reach this method."""
         if method not in ("manual", "reviewed", "automatic"):
             raise ValueError("Unknown recovery method")
@@ -259,7 +273,8 @@ class GameData:
         self.rules.fronts.pop(object_id, None)
         state.last_accepted_position = None
         try:
-            if not self.accept_observation(prediction, frame, metadata, disappearance_seconds=disappearance_seconds):
+            if not self.accept_observation(prediction, frame, metadata, disappearance_seconds=disappearance_seconds,
+                                           recovery_observations=recovery_observations):
                 raise ValueError("Recovery observation is older than accepted tracking")
             self.current.overlay_epoch += 1
             self.record_history(kind=f"{method}_recovery", source=source,
@@ -295,7 +310,7 @@ class GameData:
                             recovery={"unit_id": unit_id, "object_id": object_id, "method": method})
 
     def record_history(self, *, kind="observation", source=None, interruption=None, recovery=None,
-                       observation=None, tracking=None, interruptions=(), geometry_gap=False):
+                       observation=None, tracking=None, current_tracking_ids=(), interruptions=(), geometry_gap=False):
         """Record geometry/states; the writer separately retains active step images."""
         current = self.current
         prediction, frame, metadata = (observation if observation is not None else
@@ -309,7 +324,10 @@ class GameData:
             unit = self.units.units[unit_id]
             profile = self.unit_profile(unit_id)
             tray = prediction.get("trays", {}).get(object_id) if object_id not in unavailable else None
-            state = (self.tracking if tracking is None else tracking).get(unit_id)
+            # Keep observation-time state for unaffected rows. Operator edits and
+            # invalidated objects cannot inherit an old active/visible snapshot.
+            states = self.tracking if tracking is None or object_id in current_tracking_ids else tracking
+            state = states.get(unit_id)
             units[unit_id] = {
                 "type_id": unit["type_id"], "attributes": deepcopy(profile),
                 "corners_mm": deepcopy(tray["corners_plane"]) if tray is not None else None,

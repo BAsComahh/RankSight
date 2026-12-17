@@ -84,7 +84,7 @@ class TerrainPrompt:
         return session.generation, session.data.board.calibration_version, session.source.frame_index
 
     def _validate_reference(self, reference):
-        self.session.require_registration_idle()
+        self.session.commands.require("registration")
         if not self.can_use_sam:
             raise ValueError("SAM3 terrain prompts require an unlocked registration with a confirmed table and ready model.")
         if (reference.generation, reference.calibration_version, reference.frame_index) != self._frame_key():

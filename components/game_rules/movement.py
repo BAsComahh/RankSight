@@ -9,7 +9,7 @@ import math
 import numpy as np
 
 from . import geometry as g
-from .scene import find_unit, special_rules, validate_scene
+from .scene import find_unit, special_rules, tray_provenance, validate_scene
 
 ORDERS = ('advance', 'double', 'back', 'sidestep_left', 'sidestep_right', 'change_facing', 'halt')
 INCH = 25.4
@@ -36,18 +36,21 @@ def _obstacles(scene, unit, order, rules, cancel):
         if other is unit:
             continue
         friendly = unit['side'] is not None and unit['side'] == other['side']
-        yield other['unit_id'], other['corners_mm'], not (friendly or fly)
+        channel = 'landing' if friendly or fly else 'travel'
+        yield other['unit_id'], other['corners_mm'], channel, None
     for item in scene['terrain']:
         kind = item['kind']
         engine = unit['unit_kind'] == 'war_engine' and kind == 'obstacle'
         double = order == 'double' and (kind == 'obstacle' or
                                          kind == 'difficult' and 'pathfinder' not in rules)
+        channel = 'sampling'
         if engine or kind == 'blocking' or double:
-            triangles = g.triangles(item['polygon_mm'], cancel=cancel)
-            if triangles is None:
-                return
-            for poly in triangles:
-                yield 'terrain ' + item['terrain_id'], poly, engine or not fly
+            channel = 'travel' if engine or not fly else 'landing'
+        triangles = g.triangles(item['polygon_mm'], cancel=cancel)
+        if triangles is None:
+            return
+        for index, poly in enumerate(triangles):
+            yield 'terrain ' + item['terrain_id'], poly, channel, (item['terrain_id'], index)
 
 
 @dataclass
@@ -60,6 +63,7 @@ class _Ray:
     blocker: str | None
     intervals: list
     events: list
+    contacts: list
 
     @property
     def clear(self):
@@ -90,8 +94,8 @@ class _Sweep:
         self.order = order
         self.heading = heading
         self.offsets = [g.sub(p, center) for p in unit['corners_mm']]
-        self.obstacles = [(name, poly, travel, _bounds(poly), tuple(g.sat_axes(poly)))
-                          for name, poly, travel in _obstacles(scene, unit, order, rules, cancel)]
+        self.obstacles = [(name, poly, channel, piece, _bounds(poly), tuple(g.sat_axes(poly)))
+                          for name, poly, channel, piece in _obstacles(scene, unit, order, rules, cancel)]
         self.slices = {}
         self.count = 0
 
@@ -133,8 +137,8 @@ class _Sweep:
         # Reject distant polygons before building heading-specific slabs.
         x0, x1 = x + left + min(0., dx*limit), x + right + max(0., dx*limit)
         y0, y1 = y + top + min(0., dy*limit), y + bottom + max(0., dy*limit)
-        exclusions, events = [], []
-        for i, (name, poly, travel, (l, t, r, b), fixed) in enumerate(self.obstacles):
+        exclusions, events, hits = [], [], []
+        for i, (name, poly, channel, piece, (l, t, r, b), fixed) in enumerate(self.obstacles):
             if r < x0 or l > x1 or b < y0 or t > y1:
                 continue
             if i not in cache:
@@ -142,29 +146,65 @@ class _Sweep:
             hit = g.overlap_interval(cache[i], center)
             if hit is None:
                 continue
-            start, end = hit
+            start, end, enter_axis, leave_axis = hit
             if end <= 0 or start > limit:
+                continue
+            if piece is not None:
+                hits.append((start, end, (*piece, enter_axis, leave_axis)))
+            if channel == 'sampling':
                 continue
             if start < 0 and conflicts is not None:
                 conflicts.add(name)
-            if travel:
+            if channel == 'travel':
                 if start < 0:
-                    exclusions.append(hit)
+                    exclusions.append((start, end))
                 if start < limit:
                     limit, blocker = max(0., start), name
             else:
-                exclusions.append(hit)
-                events.extend(hit)
+                exclusions.append((start, end))
+                if piece is None:
+                    events.extend((start, end))
+
+        # A later travel blocker can hide earlier hits. Clip only sampling
+        # evidence, never the open intervals used to decide landing legality.
+        contacts = []
+        for start, end, signature in hits:
+            if start <= limit:
+                lo, hi = max(0., start), min(limit, end)
+                contacts.append((signature, start < 0, end > limit + g.EPS, lo, hi))
+                events.extend((lo, hi))
         legal = [] if off_board else list(g.landing_intervals(limit, exclusions))
-        return _Ray(center, heading, offsets, direction, limit, blocker, legal, events)
+        return _Ray(center, heading, offsets, direction, limit, blocker, legal, events, contacts)
+
+
+def _contact_order(contacts):
+    """Order entry and exit boundaries, grouping coincident contacts."""
+    boundaries = sorted((hit[j], i, j) for i, hit in enumerate(contacts) for j in (3, 4))
+    groups = []
+    for distance, piece, edge in boundaries:
+        if not groups or distance - start > g.EPS:
+            start = distance
+            groups.append(set())
+        groups[-1].add((piece, edge))
+    return groups
 
 
 def _different(a, b, threshold):
-    if a is None or b is None:
-        return a is not b
-    return (a.clear != b.clear or a.blocker != b.blocker or abs(a.limit - b.limit) > threshold
-            or len(a.intervals) != len(b.intervals)
-            or bool(a.intervals and abs(a.intervals[-1][1] - b.intervals[-1][1]) > threshold))
+    if (a.clear != b.clear or a.blocker != b.blocker or abs(a.limit - b.limit) > threshold
+            or len(a.intervals) != len(b.intervals) or len(a.contacts) != len(b.contacts)):
+        return True
+    for (s, e), (u, v) in zip(a.intervals, b.intervals):
+        if ((e - s <= g.EPS) != (v - u <= g.EPS)
+                or (a.limit - e <= g.EPS) != (b.limit - v <= g.EPS)
+                or abs(s - u) > threshold or abs(e - v) > threshold):
+            return True
+    # Piece order is stable within a sweep. Compare discrete features exactly,
+    # but let continuous distances vary up to the physical jump threshold.
+    for left, right in zip(a.contacts, b.contacts):
+        if (left[:3] != right[:3] or abs(left[3] - right[3]) > threshold
+                or abs(left[4] - right[4]) > threshold):
+            return True
+    return len(a.contacts) > 1 and _contact_order(a.contacts) != _contact_order(b.contacts)
 
 
 def _fan(sweep, center, heading, remaining, angles, min_step, threshold, initial=None):
@@ -177,7 +217,8 @@ def _fan(sweep, center, heading, remaining, angles, min_step, threshold, initial
         ray = sweep.cast(center, heading + turn, remaining)
         if ray is None:
             return False
-        rays[turn] = ray if not turn or ray.clear else None
+        # Illegal pivots still carry contact signatures for refinement.
+        rays[turn] = ray
         return True
 
     for angle in angles:
@@ -199,7 +240,7 @@ def _fan(sweep, center, heading, remaining, angles, min_step, threshold, initial
             break
         refine(a, b)
     for angle, ray in sorted(rays.items()):
-        if angle and angle != 360 and ray is not None:
+        if angle and angle != 360 and ray.clear:
             yield angle if angle <= 180 else angle - 360, ray, angle in boundary
 
 
@@ -473,6 +514,12 @@ def reachable_poses(scene, unit_id, order='advance', angle_step_deg=7.5, distanc
     if kind == 'individual' or 'individual' in rules:
         warnings.append('Unengaged Individuals may freely pivot in any direction before an order. '
                         'Only the chosen facing is evaluated.')
+    yielding = sorted({other['unit_id'] for other in scene['units']
+                       if other is not unit and 'yielding' in special_rules(other)})
+    if yielding:
+        warnings.append(f"Yielding units ({', '.join(yielding)}) may be ignored during movement, "
+                        "but the final position must be clear. This preview applies ordinary collision "
+                        "rules and may underestimate reach.")
     unsupported = sorted(rules - {'fly', 'pathfinder'})
     if unsupported:
         warnings.append('Unsupported movement rules: ' + ', '.join(unsupported))
@@ -487,6 +534,7 @@ def reachable_poses(scene, unit_id, order='advance', angle_step_deg=7.5, distanc
                  pivot2_raw_candidates=0, pivot2_exact_duplicates=0, pivot2_cells=0,
                  pivot2_selected=0, pivot2_pruned=0, pruned_pivot2_stations=0, truncated=False)
     result = dict(status='unavailable', mode='move', unit_id=unit_id, unit_retained=unit_id in retained,
+                  tray_provenance=tray_provenance(scene['units'], warnings),
                   retained_units=retained, geometry_complete=complete, order=order, front_edge=edge,
                   front_edge_mm=None, warnings=warnings, poses=[], spans=[], stats=stats,
                   origin_center_mm=center, origin_corners_mm=corners, origin_heading_deg=None,

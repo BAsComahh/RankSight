@@ -7,23 +7,23 @@ without generating another set of click prompts or editing tracking history.
 """
 
 from copy import copy
-
 from numbers import Integral
 from pathlib import Path
 from time import perf_counter
 
 import numpy as np
 
-from application import config
-from application.tray_core_guard import apply_tray_core_guard
 from components.homography import transform_points
 from components.torch_runtime import bind_cuda_device, default_device, resolve_device
-from . import enable_tracking_dependencies
+from . import defaults
+from . import edgetam_compat as compat
+from . import edgetam_session as hf
+from .dependencies import enable_tracking_dependencies
+from .hf_session import profile_vision_stages, prune_video_session, require_transformers, validate_session
 from .inputs import source_index, validate_frame_bgr
-from .hf_session import configure_video_session, profile_vision_stages, prune_video_session
+from .tray_core_guard import CorePolicy, apply_tray_core_guard
 
 
-_ABSENT = object()
 MEMORY_GATE_MODES = ("nominal", "seed", "off", "cond_only")
 
 
@@ -32,194 +32,9 @@ def validate_memory_gate_mode(mode):
         raise ValueError("memory_gate_mode must be nominal, seed, off or cond_only")
 
 
-def _restore_frame_entries(entries, index):
-    for records, value in entries:
-        if value is _ABSENT:
-            records.pop(index, None)
-        else:
-            records[index] = value
-
-
-def _freeze_object_memories(session, object_ids, index):
-    """Keep post-conditioning memories at the same relative offsets on a skipped decode."""
-    for obj in object_ids:
-        obj_idx = session.obj_id_to_idx(obj)
-        od = session.output_dict_per_obj.get(obj_idx)
-        if od is None:
-            continue
-        latest_cond = max(od.get("cond_frame_outputs", ()), default=-1)
-        non_cond = od.get("non_cond_frame_outputs")
-        if not non_cond:
-            continue
-        shifted = {}
-        for k, entry in non_cond.items():
-            if k > latest_cond:
-                assert k < index, f"Unexpected EdgeTAM memory index {k} for frame {index}"
-                entry.pop("pred_masks", None)
-                entry.pop("high_res_masks", None)
-                k += 1
-            shifted[k] = entry
-        od["non_cond_frame_outputs"] = shifted
-
-
-def _wake_checkpoint(session, advancing):
-    """Keep references to HF state a provisional append/streamed forward can overwrite."""
-    records = [session.cache._vision_features]
-    if session.processed_frames is not None:
-        records.append(session.processed_frames)
-    if advancing:
-        # A later-frame edit also prunes earlier memory and prompts. Keep dictionary
-        # entries by reference, including the tensors; a same-frame edit skips pruning.
-        for idx, outputs in session.output_dict_per_obj.items():
-            records.extend((session.frames_tracked_per_obj[idx], session.point_inputs_per_obj[idx],
-                            session.mask_inputs_per_obj[idx]))
-            for history in outputs.values():
-                records.append(history)
-                records.extend(history.values())
-    return [(record, record.copy()) for record in records]
-
-
 _MODEL_ID = "yonigozlan/EdgeTAM-hf"
 _REVISION = "c266ce53b3fc00f0f495b583f6a116c4e57f53bb"
 _DOCUMENTATION = "https://huggingface.co/docs/transformers/model_doc/edgetam_video"
-
-# Controlled CUDA/HIP acceleration toggles for Transformers 5.18.0 EdgeTAM:
-# - _ENABLE_CUDA_FAST_ATTENTION: local FP16 autocast + SDPA backend selection on
-#   memory_attention & spatial_perceiver (zero Conv2d layers) plus per-_infer()
-#   Layer-0 self-attention caching across objects on the same frame.
-# - _ENABLE_CUDA_GPU_STATE: keep prune-bounded session memory on the active GPU
-#   instead of synchronous CPU<->GPU transfers on every frame.
-_ENABLE_CUDA_FAST_ATTENTION = True
-_ENABLE_CUDA_GPU_STATE = True
-
-
-def _install_cuda_attention_accel(model):
-    """Wrap Transformers 5.18.0 memory_attention & spatial_perceiver for CUDA/HIP."""
-    if not _ENABLE_CUDA_FAST_ATTENTION or getattr(model, "_edgetam_cuda_accel_installed", False):
-        return False
-    ma = getattr(model, "memory_attention", None)
-    sp = getattr(model, "spatial_perceiver", None)
-    layers = getattr(ma, "layers", None) if ma is not None else None
-    if ma is None or sp is None or not layers:
-        return False
-    layer0 = layers[0]
-    required_ma = ("rotary_emb", "position_ids", "position_ids_k", "layer_norm")
-    required_l0 = ("layer_norm1", "self_attn", "dropout1", "layer_norm2", "cross_attn_image",
-                   "dropout2", "layer_norm3", "mlp", "dropout3")
-    if not (all(hasattr(ma, attr) for attr in required_ma) and all(hasattr(layer0, attr) for attr in required_l0)):
-        return False
-
-    import torch
-    from torch.nn.attention import SDPBackend, sdpa_kernel
-
-    orig_ma_forward = ma.forward
-    orig_sp_forward = sp.forward
-    fast_backends = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.FLASH_ATTENTION, SDPBackend.MATH]
-    model._edgetam_layer0_cache = None
-
-    def fast_ma_forward(
-        current_vision_features,
-        memory,
-        current_vision_position_embeddings=None,
-        memory_posision_embeddings=None,
-        num_object_pointer_tokens=0,
-        num_spatial_memory_tokens=-1,
-    ):
-        if not current_vision_features.is_cuda:
-            return orig_ma_forward(
-                current_vision_features=current_vision_features,
-                memory=memory,
-                current_vision_position_embeddings=current_vision_position_embeddings,
-                memory_posision_embeddings=memory_posision_embeddings,
-                num_object_pointer_tokens=num_object_pointer_tokens,
-                num_spatial_memory_tokens=num_spatial_memory_tokens,
-            )
-        with torch.autocast("cuda", dtype=torch.float16), sdpa_kernel(fast_backends):
-            cache = getattr(model, "_edgetam_layer0_cache", None)
-            if (
-                cache is None
-                or current_vision_features.ndim != 3
-                or current_vision_features.shape[1] != 1
-            ):
-                return orig_ma_forward(
-                    current_vision_features=current_vision_features,
-                    memory=memory,
-                    current_vision_position_embeddings=current_vision_position_embeddings,
-                    memory_posision_embeddings=memory_posision_embeddings,
-                    num_object_pointer_tokens=num_object_pointer_tokens,
-                    num_spatial_memory_tokens=num_spatial_memory_tokens,
-                ).float()
-
-            key = (
-                id(current_vision_features),
-                current_vision_features.data_ptr(),
-                tuple(current_vision_features.shape),
-                id(current_vision_position_embeddings),
-                current_vision_position_embeddings.data_ptr()
-                if current_vision_position_embeddings is not None
-                else 0,
-            )
-            cached = cache.get(key)
-            if cached is None:
-                cache.clear()
-                out0 = current_vision_features
-                if current_vision_position_embeddings is not None:
-                    out0 = out0 + 0.1 * current_vision_position_embeddings
-                out0 = out0.transpose(0, 1)
-                rope_pe = ma.rotary_emb(out0, ma.position_ids)
-                rope_pe_k = ma.rotary_emb(out0, ma.position_ids_k)
-                q0 = out0.unsqueeze(1) if out0.ndim == 3 else out0
-                first_layer = ma.layers[0]
-                q_norm = first_layer.layer_norm1(q0)
-                q_sa, _ = first_layer.self_attn(
-                    query=q_norm, key=q_norm, value=q_norm, position_embeddings=rope_pe,
-                )
-                q_after_sa = q0 + first_layer.dropout1(q_sa)
-                q_ln2 = first_layer.layer_norm2(q_after_sa)
-                cached = (q_after_sa, q_ln2, rope_pe, rope_pe_k)
-                cache[key] = cached
-            q_after_sa, q_ln2, rope_pe, rope_pe_k = cached
-            mem = memory.transpose(0, 1).unsqueeze(1)
-            mem_pe = (
-                memory_posision_embeddings.transpose(0, 1).unsqueeze(1)
-                if memory_posision_embeddings is not None
-                else None
-            )
-            first_layer = ma.layers[0]
-            q_ca, _ = first_layer.cross_attn_image(
-                query=q_ln2,
-                key=mem if mem_pe is None else mem + mem_pe,
-                value=mem,
-                position_embeddings=rope_pe,
-                position_embeddings_k=rope_pe_k,
-                num_k_exclude_rope=num_object_pointer_tokens,
-                rope_k_repeat=num_spatial_memory_tokens,
-            )
-            queries = q_after_sa + first_layer.dropout2(q_ca)
-            output = queries + first_layer.dropout3(first_layer.mlp(first_layer.layer_norm3(queries)))
-            for layer in ma.layers[1:]:
-                output = layer(
-                    queries=output,
-                    keys=mem,
-                    key_point_embedding=mem_pe,
-                    rope_position_embeddings=rope_pe,
-                    rope_position_embeddings_k=rope_pe_k,
-                    num_k_exclude_rope=num_object_pointer_tokens,
-                    rope_k_repeat=num_spatial_memory_tokens,
-                )
-            return ma.layer_norm(output).transpose(0, 1).float()
-
-    def fast_sp_forward(hidden_states, positional_encoding=None):
-        if not hidden_states.is_cuda:
-            return orig_sp_forward(hidden_states, positional_encoding)
-        with torch.autocast("cuda", dtype=torch.float16), sdpa_kernel(fast_backends):
-            latents, pos = orig_sp_forward(hidden_states, positional_encoding)
-            return latents.float(), (pos.float() if pos is not None else None)
-
-    ma.forward = fast_ma_forward
-    sp.forward = fast_sp_forward
-    model._edgetam_cuda_accel_installed = True
-    return True
 
 
 class EdgeTamTracker:
@@ -265,10 +80,10 @@ class EdgeTamTracker:
         try:
             enable_tracking_dependencies()
             try:
+                require_transformers()
                 import torch
                 from transformers import EdgeTamVideoConfig, Sam2VideoProcessor
                 from components.sam3.video.loading import weight_loading_progress
-                from .edgetam_compat import video_model_class
             except ImportError as error:
                 raise RuntimeError(
                     f"EdgeTAM dependencies are unavailable ({error}). Use the project's "
@@ -281,12 +96,9 @@ class EdgeTamTracker:
                 self.device = default_device()
             self.load_progress = ("Loading EdgeTAM processor", None, None)
             processor = self._from_pretrained(Sam2VideoProcessor)
+            validate_session(processor.init_video_session(), edge=True)
             config_data, _ = self._from_pretrained(EdgeTamVideoConfig, raw_config=True)
-            # HF 5.18 creates default vision configs while formatting repr(), causing
-            # an unwanted Hub lookup. The checkpoint supplies its complete config.
-            config_data["has_no_defaults_at_init"] = True
-            config_data["vision_config"]["has_no_defaults_at_init"] = True
-            config = EdgeTamVideoConfig.from_dict(config_data)
+            config = compat.offline_config(config_data)
 
             def report(progress):
                 self.load_progress = progress
@@ -294,7 +106,7 @@ class EdgeTamTracker:
             self.load_progress = ("Loading EdgeTAM weights", None, None)
             try:
                 with weight_loading_progress(report):
-                    model, info = self._from_pretrained(video_model_class(), config=config, output_loading_info=True)
+                    model, info = self._from_pretrained(compat.video_model_class(), config=config, output_loading_info=True)
             except ImportError as error:
                 raise RuntimeError(
                     f"EdgeTAM's backbone dependency is unavailable ({error}). Install "
@@ -307,8 +119,8 @@ class EdgeTamTracker:
             try:
                 bind_cuda_device(self.device)
                 model = model.to(device=self.device, dtype=torch.float32).eval().requires_grad_(False)
-                if _ENABLE_CUDA_FAST_ATTENTION and resolve_device(self.device).type == "cuda":
-                    _install_cuda_attention_accel(model)
+                if resolve_device(self.device).type == "cuda":
+                    compat.install_cuda_attention_accel(model)
             except RuntimeError as error:
                 raise RuntimeError(
                     f"EdgeTAM could not use device {self.device}: {error}. Use a "
@@ -325,9 +137,9 @@ class EdgeTamTracker:
         return {
             "model_precision": (
                 "float32+fp16_memory_attention_perceiver"
-                if is_cuda and getattr(self.model, "_edgetam_cuda_accel_installed", False) else "float32"
+                if is_cuda and compat.accelerated(self.model) else "float32"
             ),
-            "inference_state_device": str(target) if is_cuda and _ENABLE_CUDA_GPU_STATE else "cpu",
+            "inference_state_device": str(compat.state_device(target)),
         }
 
     def clone_detached(self):
@@ -340,9 +152,7 @@ class EdgeTamTracker:
     def reset(self):
         """Discard the official per-video session while retaining loaded weights."""
         if self.session is not None:
-            if self.session.processed_frames is not None:
-                self.session.processed_frames.clear()
-            self.session.reset_inference_session()
+            hf.reset_session(self.session)
         self.session = None
         self.object_ids = []
         self.registration_order = ()
@@ -400,10 +210,8 @@ class EdgeTamTracker:
 
     def _infer(self, frame, session, object_ids, index, source_frame, *,
                apply_non_overlapping_constraints=True, prune=True, tray_core_references=None,
-               frozen_masks=None, frozen_union=None, profile_stages=False):
-        from contextlib import nullcontext
+               frozen_masks=None, frozen_union=None, profile_stages=False, core_policy=CorePolicy()):
         import torch
-        from torch.nn.attention import SDPBackend, sdpa_kernel
         from PIL import Image
 
         bind_cuda_device(self.device)
@@ -425,105 +233,90 @@ class EdgeTamTracker:
         )
         if profile_stages:
             stage_timings["image_preprocess"] = stamp() - started
-        attn_ctx = (
-            sdpa_kernel([SDPBackend.MATH])
-            if self.device is not None and torch.cuda.is_available() and torch.device(self.device).type == "cuda"
-            else nullcontext()
-        )
-        # Scope Layer-0 self-attention cache strictly to one _infer() invocation to prevent
-        # cross-frame data_ptr() reuse and cross-session RecoveryCandidate interference.
-        layer0_cache = {} if getattr(self.model, "_edgetam_cuda_accel_installed", False) else None
-        if layer0_cache is not None:
-            self.model._edgetam_layer0_cache = layer0_cache
-        try:
-            with torch.inference_mode(), attn_ctx:
-                if profile_stages:
-                    started = stamp()
-                    with profile_vision_stages(self.model, session, index, stamp, stage_timings):
-                        outputs = self.model(inference_session=session, frame_idx=index, frame=inputs.pixel_values[0])
-                    after_forward = stamp()
-                    stage_timings["object_memory_decode_encode"] = max(
-                        0.0, after_forward - started - stage_timings["vision_first"] - stage_timings["vision_cached"],
-                    )
-                else:
+        with compat.inference_context(self.model, self.device):
+            if profile_stages:
+                started = stamp()
+                with profile_vision_stages(self.model, session, index, stamp, stage_timings):
                     outputs = self.model(inference_session=session, frame_idx=index, frame=inputs.pixel_values[0])
-                output_ids = list(outputs.object_ids)
-                if (len(output_ids) != len(object_ids) or set(output_ids) != set(object_ids)
-                        or outputs.frame_idx != index):
-                    raise RuntimeError("EdgeTAM returned inconsistent object IDs or frame index")
-                output_rows = {obj: row for row, obj in enumerate(output_ids)}
-                order = [output_rows[obj] for obj in object_ids]
-                masks = self.processor.post_process_masks(
+                after_forward = stamp()
+                stage_timings["object_memory_decode_encode"] = max(
+                    0.0, after_forward - started - stage_timings["vision_first"] - stage_timings["vision_cached"],
+                )
+            else:
+                outputs = self.model(inference_session=session, frame_idx=index, frame=inputs.pixel_values[0])
+            output_ids = list(outputs.object_ids)
+            if (len(output_ids) != len(object_ids) or set(output_ids) != set(object_ids)
+                    or outputs.frame_idx != index):
+                raise RuntimeError("EdgeTAM returned inconsistent object IDs or frame index")
+            output_rows = {obj: row for row, obj in enumerate(output_ids)}
+            order = [output_rows[obj] for obj in object_ids]
+            masks = self.processor.post_process_masks(
+                [outputs.pred_masks], original_sizes=inputs.original_sizes, binarize=True,
+                apply_non_overlapping_constraints=apply_non_overlapping_constraints,
+            )[0]
+            if tuple(masks.shape) != (len(object_ids), 1, *frame.shape[:2]):
+                raise RuntimeError(f"EdgeTAM returned unexpected mask shape {tuple(masks.shape)}")
+            prediction = {
+                "object_ids": list(object_ids),
+                "masks": masks[:, 0][order].detach().cpu().numpy().astype(bool, copy=False),
+                "frame_idx": index,
+                "source_frame_index": source_frame,
+            }
+            if outputs.object_score_logits is not None:
+                logits = outputs.object_score_logits.reshape(-1)
+                if logits.numel() != len(object_ids):
+                    raise RuntimeError("EdgeTAM returned inconsistent object presence scores")
+                prediction["object_score_logits"] = logits[order].detach().float().cpu().tolist()
+            if frozen_masks:
+                raw_positive = self.processor.post_process_masks(
                     [outputs.pred_masks], original_sizes=inputs.original_sizes, binarize=True,
-                    apply_non_overlapping_constraints=apply_non_overlapping_constraints,
+                    apply_non_overlapping_constraints=False,
                 )[0]
-                if tuple(masks.shape) != (len(object_ids), 1, *frame.shape[:2]):
-                    raise RuntimeError(f"EdgeTAM returned unexpected mask shape {tuple(masks.shape)}")
-                prediction = {
-                    "object_ids": list(object_ids),
-                    "masks": masks[:, 0][order].detach().cpu().numpy().astype(bool, copy=False),
-                    "frame_idx": index,
-                    "source_frame_index": source_frame,
-                }
-                if outputs.object_score_logits is not None:
-                    logits = outputs.object_score_logits.reshape(-1)
-                    if logits.numel() != len(object_ids):
-                        raise RuntimeError("EdgeTAM returned inconsistent object presence scores")
-                    prediction["object_score_logits"] = logits[order].detach().float().cpu().tolist()
-                if frozen_masks:
-                    raw_positive = self.processor.post_process_masks(
-                        [outputs.pred_masks], original_sizes=inputs.original_sizes, binarize=True,
-                        apply_non_overlapping_constraints=False,
+                if tuple(raw_positive.shape) != (len(object_ids), 1, *frame.shape[:2]):
+                    raise ValueError("Unexpected EdgeTAM raw positivity shape")
+                union_t = torch.as_tensor(frozen_union, dtype=torch.bool, device=raw_positive.device)
+                hits = (raw_positive[:, 0] & union_t).flatten(1).any(dim=1).cpu().tolist()
+                contributors, owners = [], set()
+                for obj in object_ids:
+                    if hits[output_rows[obj]]:
+                        positive = raw_positive[output_rows[obj], 0].detach().cpu().numpy()
+                        contributors.append(obj)
+                        owners.update(owner for owner, mask in frozen_masks.items() if np.any(positive & mask))
+                prediction["_frozen_conflicts"] = contributors, sorted(owners)
+
+                def positive_mask(obj, roi):
+                    return raw_positive[output_rows[obj], 0][roi].detach().cpu().numpy()
+
+            elif tray_core_references is not None:
+                post_process = self.processor.post_process_masks
+
+                def positive_mask(obj, roi):
+                    row = output_rows[obj]
+                    positive = post_process(
+                        [outputs.pred_masks[row:row + 1]], original_sizes=inputs.original_sizes,
+                        binarize=True, apply_non_overlapping_constraints=False,
                     )[0]
-                    if tuple(raw_positive.shape) != (len(object_ids), 1, *frame.shape[:2]):
-                        raise ValueError("Unexpected EdgeTAM raw positivity shape")
-                    union_t = torch.as_tensor(frozen_union, dtype=torch.bool, device=raw_positive.device)
-                    hits = (raw_positive[:, 0] & union_t).flatten(1).any(dim=1).cpu().tolist()
-                    contributors, owners = [], set()
-                    for obj in object_ids:
-                        if hits[output_rows[obj]]:
-                            positive = raw_positive[output_rows[obj], 0].detach().cpu().numpy()
-                            contributors.append(obj)
-                            owners.update(owner for owner, mask in frozen_masks.items() if np.any(positive & mask))
-                    prediction["_frozen_conflicts"] = contributors, sorted(owners)
+                    if tuple(positive.shape) != (1, 1, *frame.shape[:2]):
+                        raise ValueError("Unexpected EdgeTAM owner positivity shape")
+                    return positive[0, 0][roi].detach().cpu().numpy()
 
-                    def positive_mask(obj, roi):
-                        return raw_positive[output_rows[obj], 0][roi].detach().cpu().numpy()
-
-                elif tray_core_references is not None:
-                    post_process = self.processor.post_process_masks
-
-                    def positive_mask(obj, roi):
-                        row = output_rows[obj]
-                        positive = post_process(
-                            [outputs.pred_masks[row:row + 1]], original_sizes=inputs.original_sizes,
-                            binarize=True, apply_non_overlapping_constraints=False,
-                        )[0]
-                        if tuple(positive.shape) != (1, 1, *frame.shape[:2]):
-                            raise ValueError("Unexpected EdgeTAM owner positivity shape")
-                        return positive[0, 0][roi].detach().cpu().numpy()
-
-                if tray_core_references is not None:
-                    try:
-                        masks, diagnostics = apply_tray_core_guard(
-                            frame, object_ids, prediction["masks"], tray_core_references, positive_mask,
-                        )
-                    except Exception as error:
-                        prediction["tray_core_guard"] = {"error": str(error)}
-                    else:
-                        prediction["tray_core_guard"] = diagnostics
-                        if diagnostics["touched_ids"]:
-                            prediction["_tray_core_masks"] = masks
-                if prune:
-                    prune_video_session(session, self.model, index)
-                if profile_stages:
-                    stage_timings["postprocess_guard_exclusion"] = stamp() - after_forward
-                    prediction["stage_timings"] = stage_timings
-            return prediction
-        finally:
-            if layer0_cache is not None:
-                layer0_cache.clear()
-                self.model._edgetam_layer0_cache = None
+            if tray_core_references is not None:
+                try:
+                    masks, diagnostics = apply_tray_core_guard(
+                        frame, object_ids, prediction["masks"], tray_core_references, positive_mask, policy=core_policy,
+                    )
+                except Exception as error:
+                    prediction["tray_core_guard"] = {"error": str(error)}
+                else:
+                    prediction["tray_core_guard"] = diagnostics
+                    if diagnostics["touched_ids"]:
+                        prediction["_tray_core_masks"] = masks
+            if prune:
+                prune_video_session(session, self.model, index)
+            if profile_stages:
+                stage_timings["postprocess_guard_exclusion"] = stamp() - after_forward
+                prediction["stage_timings"] = stage_timings
+        return prediction
 
     def initialize(self, frame, object_ids, masks, *, source_frame=None, recoverable_ids=(),
                    registration_homography=None, registration_order=None):
@@ -564,18 +357,7 @@ class EdgeTamTracker:
                         float(np.count_nonzero(mask)), (int(x.min()), int(y.min()), int(x.max()), int(y.max())),
                     )
         bind_cuda_device(self.device)
-        state_device = (
-            resolve_device(self.device)
-            if _ENABLE_CUDA_GPU_STATE and resolve_device(self.device).type == "cuda"
-            else "cpu"
-        )
-        session = configure_video_session(
-            self.processor.init_video_session(
-                inference_device=self.device, inference_state_device=state_device,
-                video_storage_device="cpu", processing_device="cpu", dtype=torch.float32,
-            ),
-            self.device,
-        )
+        session = hf.new_session(self.processor, self.device, dtype=torch.float32)
         with torch.inference_mode():
             self.processor.add_inputs_to_inference_session(
                 # The official session consumes this list as prompts are processed.
@@ -607,27 +389,9 @@ class EdgeTamTracker:
         return self._set_active_rows(old, ids, restore)
 
     def _set_active_rows(self, old, ids, restore):
-        session = self.session
-        indices = dict(enumerate(old))
-        by_id = {obj: i for i, obj in indices.items()}
-        stores = ("point_inputs_per_obj", "mask_inputs_per_obj", "output_dict_per_obj", "frames_tracked_per_obj")
-        if (len(by_id) != len(old) or session.obj_ids != old or session._obj_id_to_idx != by_id
-                or session._obj_idx_to_id != indices or list(session._obj_id_to_idx) != old
-                or not set(session.obj_with_new_inputs).issubset(by_id) or restore.keys() & by_id.keys()
-                or any(getattr(session, name).keys() != indices.keys() for name in stores)):
-            raise ValueError("Inconsistent EdgeTAM session indices")
-        if ids == old == self.object_ids and not restore:
-            self._compact_roster = True
-            return {}
-        removed = {obj: {name: getattr(session, name)[by_id[obj]] for name in stores}
-                   for obj in old if obj not in ids}
-        replacements = {name: {i: restore[obj][name] if obj in restore else getattr(session, name)[by_id[obj]]
-                               for i, obj in enumerate(ids)} for name in stores}
-        pending = [obj for obj in session.obj_with_new_inputs if obj in ids]
-        replacements.update(_obj_id_to_idx={obj: i for i, obj in enumerate(ids)},
-                            _obj_idx_to_id=dict(enumerate(ids)), obj_ids=list(ids), obj_with_new_inputs=pending)
-        recoverable = self._recoverable_ids.union(removed).difference(ids)
-        vars(session).update(replacements)
+        # Finish allocations before changing HF indices so a failed wake can roll back.
+        recoverable = self._recoverable_ids.union(old).difference(ids)
+        removed = hf.set_active_rows(self.session, old, ids, restore)
         self.object_ids, self._recoverable_ids = ids, recoverable
         self._compact_roster = True
         return removed
@@ -685,38 +449,13 @@ class EdgeTamTracker:
             canonical = [obj for obj in self.registration_order if obj in object_ids]
             if len(canonical) != len(object_ids):
                 raise ValueError("Unregistered ID in EdgeTAM roster")
-            checkpoint = _wake_checkpoint(session, advancing=not same_frame)
-            previous_images = session.processed_frames
-            previous_session_ids = session.obj_ids
-            previous_pending = session.obj_with_new_inputs
         if not same_frame:
             last_frame = frame.copy()
-        unrelated, target_entries = {}, []
-        obj_idx = None if new_object else session.obj_id_to_idx(object_id)
-        if same_frame:
-            # AGENTS.md SAM policy: project-owned Transformers 5.18.0 adaptation.
-            # The public Meta and HF APIs do not guarantee these transaction semantics.
-            pending = session.obj_with_new_inputs.copy()
-            for other_id in self.object_ids:
-                if other_id != object_id:
-                    other_idx = session.obj_id_to_idx(other_id)
-                    non_cond = session.output_dict_per_obj[other_idx]["non_cond_frame_outputs"]
-                    tracked = session.frames_tracked_per_obj[other_idx]
-                    unrelated[other_id] = [(records, records.get(index, _ABSENT)) for records in (non_cond, tracked)]
-            if not new_object:
-                outputs = session.output_dict_per_obj[obj_idx]
-                target_entries = [(records, records.get(index, _ABSENT)) for records in (
-                    outputs["cond_frame_outputs"], outputs["non_cond_frame_outputs"],
-                    session.frames_tracked_per_obj[obj_idx], session.mask_inputs_per_obj[obj_idx],
-                    session.point_inputs_per_obj[obj_idx],
-                )]
+        edit = hf.MaskEdit(session, object_id, index, same_frame=same_frame, new_object=new_object, wake=wake)
         if on_consumed is not None:
             on_consumed()
         try:
-            try:
-                if not new_object:
-                    session.frames_tracked_per_obj[obj_idx].pop(index, None)
-                    session.output_dict_per_obj[obj_idx]["non_cond_frame_outputs"].pop(index, None)
+            with edit.forward(memory_presence_preserved):
                 self.processor.add_inputs_to_inference_session(
                     inference_session=session, frame_idx=index, obj_ids=[object_id],
                     input_masks=[mask], original_size=frame.shape[:2],
@@ -727,12 +466,6 @@ class EdgeTamTracker:
                     apply_non_overlapping_constraints=not same_frame or protected_mask is None,
                     prune=not same_frame,
                 )
-            finally:
-                for other_id, entries in unrelated.items():
-                    _restore_frame_entries(entries, index)
-                    if memory_presence_preserved is not None:
-                        non_cond, previous = entries[0]
-                        memory_presence_preserved[str(other_id)] = (index in non_cond) == (previous is not _ABSENT)
             if same_frame:
                 target = object_ids.index(object_id)
                 final_target_mask = prediction["masks"][target]
@@ -741,7 +474,7 @@ class EdgeTamTracker:
                 if not final_target_mask.any():
                     raise ValueError("Recovered mask overlaps frozen tracked units with no unoccupied pixels left")
                 prediction["masks"][target] = final_target_mask
-                session.obj_with_new_inputs = [obj for obj in pending if obj != object_id]
+                edit.finish_same_frame()
             elif new_object and not prediction["masks"][-1].any():
                 raise ValueError("Recovered object produced no current mask")
             if wake:
@@ -759,37 +492,21 @@ class EdgeTamTracker:
                 self.index, self.source_frame, self._last_frame = index, source_frame, last_frame
             return prediction
         except Exception:
-            if new_object and object_id in session._obj_id_to_idx:
-                # Transformers 5.18 has no remove-object API. Undo just the newly appended slot.
-                obj_idx = session._obj_id_to_idx.pop(object_id)
-                session._obj_idx_to_id.pop(obj_idx, None)
-                session.obj_ids = previous_session_ids if wake else list(session._obj_id_to_idx)
-                if object_id in session.obj_with_new_inputs:
-                    session.obj_with_new_inputs.remove(object_id)
-                for records in (session.point_inputs_per_obj, session.mask_inputs_per_obj,
-                                session.output_dict_per_obj, session.frames_tracked_per_obj):
-                    records.pop(obj_idx, None)
-            elif same_frame:
-                _restore_frame_entries(target_entries, index)
-            if same_frame:
-                session.obj_with_new_inputs = pending
-                for entries in unrelated.values():
-                    _restore_frame_entries(entries, index)
-            if wake:
-                for record, snapshot in checkpoint:
-                    record.clear()
-                    record.update(snapshot)
-                session.processed_frames = previous_images
-                session.obj_with_new_inputs = previous_pending
-            elif not same_frame:
+            edit.rollback()
+            if not wake and not same_frame:
                 # A failed forward may already have consumed a new frame/cache index.
                 self.index, self.source_frame, self._last_frame = index, source_frame, last_frame
             raise
 
     def propagate(self, frame, *, source_frame=None, tray_pixel_areas=None, memory_gate_mode="nominal",
-                  tray_core_references=None, frozen_masks=None, profile_stages=False):
+                  tray_core_references=None, frozen_masks=None, profile_stages=False,
+                  tray_core_donor_memory_skip=False, core_policy=CorePolicy(),
+                  memory_area_bounds=(defaults.EDGETAM_MEMORY_GATE_MIN_AREA_RATIO,
+                                      defaults.EDGETAM_MEMORY_GATE_MAX_AREA_RATIO)):
         """Consume one source frame, decoding only requested rows when the prompt queue is empty."""
         validate_memory_gate_mode(memory_gate_mode)
+        if tray_core_donor_memory_skip and memory_gate_mode not in ("nominal", "seed"):
+            raise ValueError("Donor memory skip requires nominal or seed gating")
         if self.session is None:
             raise ValueError("Initialize EdgeTAM with registered masks before propagation")
         validate_frame_bgr(frame, "EdgeTAM")
@@ -810,10 +527,13 @@ class EdgeTamTracker:
         try:
             # Dense indices describe processed frames, including when sampling a video.
             index = self.index + 1
-            optional = {"tray_core_references": tray_core_references} if tray_core_references is not None else {}
+            optional = {}
+            if tray_core_references is not None:
+                optional.update(tray_core_references=tray_core_references, core_policy=core_policy)
             old_ids = list(self.object_ids)
             experimental = frozen_masks is not None
-            pending_fallback = experimental and bool(self.session.obj_with_new_inputs)
+            pending = hf.pending_inputs(self.session) if experimental else []
+            pending_fallback = bool(pending)
             frozen = {} if pending_fallback else {obj: frozen_masks[obj] for obj in old_ids
                                                    if frozen_masks is not None and obj in frozen_masks}
             union = None
@@ -832,7 +552,6 @@ class EdgeTamTracker:
             detached = None
             if frozen and run_ids:
                 old_recoverable, old_compact = frozenset(self._recoverable_ids), self._compact_roster
-                old_pending = list(self.session.obj_with_new_inputs)
                 detached = self._set_active_rows(old_ids, run_ids, {})
                 if union is None:
                     union = np.logical_or.reduce(list(frozen.values()))
@@ -845,7 +564,7 @@ class EdgeTamTracker:
             if run_ids:
                 prediction = self._infer(frame, self.session, run_ids, index, source_frame, **optional)
             else:
-                _freeze_object_memories(self.session, frozen, index)
+                hf.freeze_object_memories(self.session, frozen, index)
                 prune_video_session(self.session, self.model, index)
                 prediction = {"object_ids": [], "masks": (), "frame_idx": index, "source_frame_index": source_frame}
                 if profile_stages:
@@ -854,13 +573,17 @@ class EdgeTamTracker:
             conflict_active, conflict_owners = prediction.pop("_frozen_conflicts", ([], []))
             conflict_set = set(conflict_active)
             areas = self._seed_pixel_areas if memory_gate_mode == "seed" else (tray_pixel_areas or {})
-            minimum_ratio = config.EDGETAM_MEMORY_GATE_MIN_AREA_RATIO
-            maximum_ratio = config.EDGETAM_MEMORY_GATE_MAX_AREA_RATIO
+            minimum_ratio, maximum_ratio = memory_area_bounds
+            guard = prediction.get("tray_core_guard", {})
+            pairs_by_donor = {}
+            if "error" not in guard:
+                for pair in guard.get("removal_pairs", ()):
+                    pairs_by_donor.setdefault(pair["donor_id"], []).append(pair)
             memory_gate = {}
             for obj, mask in zip(prediction["object_ids"], prediction["masks"]):
                 area = int(np.count_nonzero(mask))
                 expected = areas.get(obj)
-                provenance, denominator, ratio, kept = "bypass", None, None, True
+                provenance, denominator, ratio = "bypass", None, None
                 if memory_gate_mode == "off":
                     provenance = "off"
                 elif expected is not None and np.isfinite(expected) and expected > 0:
@@ -868,24 +591,49 @@ class EdgeTamTracker:
                     ratio = area / denominator
                 elif memory_gate_mode == "cond_only":
                     provenance = "cond_only"
-                if memory_gate_mode == "cond_only" or (ratio is not None and not minimum_ratio <= ratio <= maximum_ratio):
-                    outputs = self.session.output_dict_per_obj[self.session.obj_id_to_idx(obj)]
-                    if index not in outputs["cond_frame_outputs"]:
-                        # HF 5.18 stores both spatial features and pointers in this entry.
-                        outputs["non_cond_frame_outputs"].pop(index, None)
-                        kept = False
-                if obj in conflict_set:
-                    outputs = self.session.output_dict_per_obj[self.session.obj_id_to_idx(obj)]
-                    outputs["non_cond_frame_outputs"].pop(index, None)
-                    kept = False
-                memory_gate[str(obj)] = {"area": area, "denominator": denominator, "provenance": provenance,
-                                         "ratio": ratio, "kept": kept}
+                gate_reason = None
+                if memory_gate_mode == "cond_only":
+                    gate_reason = "cond_only"
+                elif ratio is not None and not minimum_ratio <= ratio <= maximum_ratio:
+                    gate_reason = "area_ratio"
+                conflict = obj in conflict_set
+                if conflict and gate_reason is None:
+                    gate_reason = "frozen_conflict"
+                gate_result = None
+                if gate_reason:
+                    gate_result = hf.evict_non_cond(self.session, obj, index, frozen_conflict=conflict)
+                kept_before = gate_reason is None or gate_result == "conditioning_frame"
+
+                # Each decoded ID can lose at most its own current non-conditioning entry.
+                # Never sum weak claims or revisit an entry removed by an earlier gate.
+                pairs = pairs_by_donor.get(obj, ())
+                qualifying = [pair for pair in pairs if pair["exclusion_reason"] is None]
+                if "error" in guard:
+                    reason = "guard_error"
+                elif not qualifying:
+                    reason = pairs[0]["exclusion_reason"] if pairs else "no_removal"
+                elif not tray_core_donor_memory_skip:
+                    reason = "disabled"
+                elif gate_reason:
+                    reason = gate_result or gate_reason
+                else:
+                    reason = hf.evict_non_cond(self.session, obj, index)
+                evicted = reason is None
+                memory_gate[str(obj)] = dict(
+                    area=area, denominator=denominator, provenance=provenance, ratio=ratio,
+                    kept_before_donor=kept_before,
+                    kept=kept_before and not evicted and reason != "missing_non_cond",
+                    gate_reason=gate_reason, frozen_conflict=conflict,
+                    gate_evicted=bool(gate_reason and gate_result is None),
+                    qualifying_pairs=qualifying, exclusion_reason=reason, evicted=evicted,
+                    index=index, source_frame=source_frame,
+                )
             prediction["memory_gate"] = memory_gate
             if detached is not None:
                 self._set_active_rows(run_ids, old_ids, detached)
                 self._recoverable_ids, self._compact_roster = old_recoverable, old_compact
-                self.session.obj_with_new_inputs = old_pending
-                _freeze_object_memories(self.session, frozen, index)
+                hf.restore_pending(self.session, pending)
+                hf.freeze_object_memories(self.session, frozen, index)
                 prune_video_session(self.session, self.model, index)
             publication = prediction.pop("_tray_core_masks", None)
             if publication is not None:

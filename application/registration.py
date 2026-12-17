@@ -61,11 +61,9 @@ class Registration:
         from .registration_archive import read_archive, validate_archive_outputs
 
         session = self._session
-        if session.closed or self.registration_locked or session.playback_started:
-            raise ValueError("Reset the match before loading a registration")
+        session.commands.require("registration")
         if source_proof is not None and not session.offline_sampling:
             raise ValueError("Registration decoder tolerance is available only during an offline batch")
-        session.cancel_terrain_registration()
         draft = read_archive(path, session.source.path, source_proof=source_proof)
         try:
             validate_archive_outputs(draft["root"], session.output_dir, session.worker.timing_dir)
@@ -84,10 +82,13 @@ class Registration:
         session.install_registration(draft, folder)
         return CommandReceipt("accepted", value=folder)
 
-    def restore_draft_prompts(self, clicks):
+    def discard_pending_prompts(self):
         self.pending_clicks.clear()
         self.pending_update = None
         self.updating_points = False
+
+    def restore_draft_prompts(self, clicks):
+        self.discard_pending_prompts()
         self.unconfirmed.clear()
         self._sam_masks.clear()
         self._manual_masks.clear()
@@ -95,35 +96,16 @@ class Registration:
         self.clicks = deepcopy(clicks)
         self.next_click_id = max((row["click_id"] for row in self.clicks), default=-1) + 1
 
-    def can_edit_points(self):
-        self._session.require_registration_idle()
-        if self._session.closed:
-            self._session.note = "Match is closed."
-            return False
+    def _require_editable(self, *, points=True):
+        self._session.commands.require("registration")
         if self._data.board.homography is None:
-            self._session.note = "Confirm the table corners and dimensions before registering units."
-            return False
-        if self.registration_locked:
-            self._session.note = "Registration is complete. R starts a new registration."
-            return False
-        if not self._session.startup_ready:
-            self._session.note = ("SAM3 preparation failed. R retries." if self._session.model_failed else
-                         "Preparing SAM3 and first-frame features. Please wait before adding unit prompts.")
-            return False
-        return True
-
-    def can_import_list(self):
-        self._session.require_registration_idle()
-        if self._session.closed or self._data.board.homography is None or self.registration_locked:
-            self._session.note = ("Confirm the table corners and dimensions before importing army lists."
-                         if self._data.board.homography is None else "Registration is complete. R starts a new registration.")
-            return False
-        return True
+            raise ValueError("Confirm the table corners and dimensions before registering units.")
+        if points and not self._session.startup_ready:
+            raise ValueError("Preparing SAM3 and first-frame features. Please wait before adding unit prompts.")
 
     @command
     def import_unit_list(self, path, list_id):
-        if not self.can_import_list():
-            return CommandReceipt("rejected", self._session.note)
+        self._require_editable(points=False)
         self._session.pause_source()
         path = Path(path).resolve()
         if path.suffix.lower() == ".pdf":
@@ -137,22 +119,22 @@ class Registration:
         self._replace_roster(roster)
         self._session.mark_changed()
         count = sum(row.get("list_id") == list_id for row in roster.types.values())
-        self._session.note = f"Imported list {list_id}: {count} types."
+        note = f"Imported list {list_id}: {count} types."
         if path.suffix.lower() == ".pdf":
             unit_count = payload["summary"]["units"]
-            self._session.note = f"Imported list {list_id}: {unit_count} selections across {count} types."
+            note = f"Imported list {list_id}: {unit_count} selections across {count} types."
             sized = sum("dimension" in row for row in payload["unit_types"])
-            self._session.note += f" Tray sizes filled: {sized}/{count}; check unit-specific base sizes."
+            note += f" Tray sizes filled: {sized}/{count}; check unit-specific base sizes."
             if sized < count:
-                self._session.note += f" {count - sized} sizes unavailable; check the unit profiles or import a catalog with explicit sizes."
+                note += f" {count - sized} sizes unavailable; check the unit profiles or import a catalog with explicit sizes."
         if cleared:
-            self._session.note += f" Reassign {len(cleared)} masks from the replaced list."
+            note += f" Reassign {len(cleared)} masks from the replaced list."
+        self._session.publish_note(note)
         return CommandReceipt("accepted", value=True)
 
     @command
     def bind(self, object_id, type_id, *, source_entry_id=None):
-        if not self.can_edit_points():
-            return CommandReceipt("rejected", self._session.note)
+        self._require_editable()
         request = self._session.worker.request
         if (self.updating_points or any(prompt["object_id"] == object_id for _, _, prompt in self.pending_clicks)
                 or request is not None and request["kind"] == "click" and request["prompt"]["object_id"] == object_id):
@@ -170,27 +152,23 @@ class Registration:
             self._data.rules.fronts.pop(object_id, None)
             self._session.configure_trays((object_id,))
         self._session.mark_changed()
-        self._session.note = f"Mask {object_id} -> {unit_id}. Click another type to rebind; N adds another mask."
+        self._session.publish_note(f"Mask {object_id} -> {unit_id}. Click another type to rebind; N adds another mask.")
         return CommandReceipt("accepted")
 
     @command
     def unbind(self, object_id):
-        if not self.can_edit_points():
-            return CommandReceipt("rejected", self._session.note)
+        self._require_editable()
         self._session.pause_source()
         self._data.units.unbind(object_id)
         self._data.rules.fronts.pop(object_id, None)
         self._session.configure_trays((object_id,), refit=False)
         self._session.mark_changed()
-        self._session.note = f"Mask {object_id} is unlabelled. Click a type to bind it."
+        self._session.publish_note(f"Mask {object_id} is unlabelled. Click a type to bind it.")
         return CommandReceipt("accepted")
 
     @command
     def point(self, object_id, source_point, reference, *, positive=True):
-        if self._session.closed:
-            return CommandReceipt("rejected", self._session.note)
-        if not self.can_edit_points():
-            return CommandReceipt("rejected", self._session.note)
+        self._require_editable()
         if isinstance(object_id, bool) or not isinstance(object_id, int) or object_id < 1:
             raise ValueError("Registration object ID must be a positive integer.")
         if object_id in self._manual_masks:
@@ -203,8 +181,7 @@ class Registration:
         self._session.pause_source()
         ids = {click["object_id"] for click in self.clicks if click["positive"]}
         if not positive and object_id not in ids:
-            self._session.note = "Start this object with a positive click."
-            return CommandReceipt("rejected", self._session.note)
+            raise ValueError("Start this object with a positive click.")
         click = {"object_id": object_id, "point": [float(x), float(y)],
                  "point_source": transform_points([x, y], self._data.board.homography["inverse_matrix"]).tolist(),
                  "positive": positive, "video_frame": snapshot["metadata"]["frame_index"], "session_frame": None,
@@ -216,8 +193,7 @@ class Registration:
         self._data.rules.fronts.pop(object_id, None)
         self._session.mark_changed()
         self.pending_clicks.append((snapshot["frame"], snapshot["metadata"], click))
-        self._session.model_failed = False
-        self._session.note = "Click queued. SAM3 runs in the background; playback remains available."
+        self._session.publish_note("Click queued. SAM3 runs in the background; playback remains available.")
         return CommandReceipt("pending", request_id=click["click_id"])
 
     @property
@@ -262,8 +238,7 @@ class Registration:
             prediction = {**(data.current.prediction or {}), "object_ids": ids,
                           "masks": np.stack([masks[obj] for obj in ids])}
             prediction.setdefault("frame_idx", 0)
-            data.accept_observation(prediction, snapshot["frame"], snapshot["metadata"])
-            session.prediction_raw_frame = snapshot["raw_frame"]
+            session.accept_manual_masks(prediction, snapshot)
         else:
             data.current.prediction = data.current.prediction_frame = data.current.prediction_metadata = None
             data.current.geometry_frame = None
@@ -271,8 +246,7 @@ class Registration:
 
     @command
     def manual_mask(self, object_id, source_corners, reference):
-        if not self.can_edit_points():
-            return CommandReceipt("rejected", self._session.note)
+        self._require_editable()
         if isinstance(object_id, bool) or not isinstance(object_id, int) or object_id < 1:
             raise ValueError("Registration object ID must be a positive integer.")
         request = self._session.worker.request
@@ -299,14 +273,13 @@ class Registration:
         self.next_click_id += 1
         self._session.pause_source()
         self._apply_manual_masks(masks, snapshot)
-        self._session.note = f"Manual mask {object_id} saved in the draft. Assign or confirm its type."
+        self._session.publish_note(f"Manual mask {object_id} saved in the draft. Assign or confirm its type.")
         return CommandReceipt("accepted", value=object_id)
 
     @command
     def undo_point(self):
         """Undo the most recent completed drawing or SAM point across all objects."""
-        if not self.can_edit_points():
-            return CommandReceipt("rejected", self._session.note)
+        self._require_editable()
         self._session.pause_source()
         if self._manual_edits and (not self.clicks or self._manual_edits[-1][0] > self.clicks[-1]["click_id"]):
             _, obj, previous = self._manual_edits.pop()
@@ -315,11 +288,10 @@ class Registration:
             else:
                 self._manual_masks[obj] = previous
             self._apply_manual_masks(self._composed_masks(), self._session.source_sample())
-            self._session.note = f"Undid manual mask {obj}."
+            self._session.publish_note(f"Undid manual mask {obj}.")
             return CommandReceipt("accepted", value=obj)
         if not self.clicks:
-            self._session.note = "No point to undo."
-            return CommandReceipt("rejected", self._session.note)
+            raise ValueError("No point to undo.")
         removed = self.clicks.pop()
         object_id = removed["object_id"]
         self.unconfirmed.add(object_id)
@@ -342,24 +314,14 @@ class Registration:
         if queued and not self.updating_points:
             self.pending_clicks = deque(item for item in self.pending_clicks
                                         if item[2]["click_id"] != removed["click_id"])
-            self._session.note = "Undid the queued point."
+            self._session.publish_note("Undid the queued point.")
             self._session.mark_changed()
             return CommandReceipt("accepted")
-        # Serialize prompt replacement behind any in-flight inference and
-        # discard its stale UI result using the generation counter.
-        request = self._session.worker.request
-        if request is not None and request["kind"] == "trays":
-            self._session.pending_trays.update(obj for obj, version in (request.get("tray_versions") or {}).items()
-                if self._session.tray_versions.get(obj) == version and obj not in self.unconfirmed)
-        self._session.generation += 1
-        self._session.terrain_prompt.clear()
+        self._session.replace_prompts()
         self.pending_clicks.clear()
         self.pending_update = {"frame": self._data.current.frame.copy(), "metadata": self._session.frame_metadata(),
                                 "clicks": [dict(click) for click in self.clicks]}
         self.updating_points = True
-        self._session.model_failed = False
-        self._session.mark_changed()
-        self._session.note = "Point undone. Updating initial-frame prompts; please wait before saving."
         return CommandReceipt("pending")
 
     def extract_references(self):
@@ -380,20 +342,17 @@ class Registration:
     @command
     def finish_registration(self, overlay=None):
         """Commit final references once; drafts remain editable after save errors."""
-        if self._session.closed:
-            raise ValueError("Match is closed.")
+        self._session.commands.require("finish")
         if self._data.board.homography is None:
             raise ValueError("Confirm the table boundary before completing registration")
         if self._data.reference_folder is not None:
-            self._session.note = f"Registration already saved: {self._data.reference_folder}"
+            self._session.publish_note(f"Registration already saved: {self._data.reference_folder}")
             return CommandReceipt("accepted", value=self._data.reference_folder)
         deferred = self._session.defer_registration(lambda now: self.finish_registration(overlay))
         if deferred is not None:
             return deferred
         if self._session.worker.busy or self.pending_clicks or self._session.pending_trays or self.updating_points or self._session.needs_reset or self._session.needs_load or self._session.needs_prepare:
             raise ValueError("Wait for the point prompts to finish before completing registration")
-        if self._session.model_failed:
-            raise ValueError("Resolve the SAM3 error before completing registration; R resets")
         unconfirmed_bound = sorted(self.unconfirmed & self._data.units.bindings.keys())
         if unconfirmed_bound:
             masks = ", ".join(f"{self._data.units.bindings[obj]} (Mask {obj})" for obj in unconfirmed_bound)
@@ -436,19 +395,18 @@ class Registration:
                                      self._data.current.prediction_metadata, disappearance_seconds=self._session.disappearance_seconds)
         self._data.record_history(kind="registration")
         print(f"Saved: {folder.resolve()}", flush=True)
-        self._session.note = f"Registration complete; final references saved. Space plays. {folder}"
+        self._session.publish_note(f"Registration complete; final references saved. Space plays. {folder}")
         return CommandReceipt("accepted", value=folder)
 
     @command
     def cancel_finish(self):
+        self._session.commands.require("cancel_finish")
         if self._session.registration_finishing:
             self._session.cancel_terrain_registration()
-            self._session.note = "Pending registration action cancelled. Registration is editable."
+            self._session.publish_note("Pending registration action cancelled. Registration is editable.")
 
     def _clear_drafts(self):
-        self.pending_clicks.clear()
-        self.pending_update = None
-        self.updating_points = False
+        self.discard_pending_prompts()
         self.unconfirmed.clear()
         self._sam_masks.clear()
         self._manual_masks.clear()
@@ -472,13 +430,10 @@ class Registration:
                 self._sam_masks.clear()
         if prediction is None:
             return
-        if request["kind"] == "click":
-            request["prompt"]["session_frame"] = prediction["frame_idx"]
-        elif request["kind"] == "replace":
-            by_id = {click["click_id"]: click for click in request["clicks"]}
+        if frames := request.get("click_frames"):
             for click in self.clicks:
-                if click["click_id"] in by_id:
-                    click["session_frame"] = by_id[click["click_id"]]["session_frame"]
+                if click["click_id"] in frames:
+                    click["session_frame"] = frames[click["click_id"]]
 
     def valid_tray_targets(self, request):
         return {obj for obj, version in (request.get("tray_versions") or {}).items()
@@ -501,7 +456,6 @@ class Registration:
         ids = set(prediction["object_ids"])
         if kind == "trays":
             valid = self.valid_tray_targets(request)
-            request["tray_attempts"] = {obj: row for obj, row in (request.get("tray_attempts") or {}).items() if obj in valid}
         else:
             valid = set()
         merged = {**prediction, "geometry_pending": False}

@@ -20,6 +20,12 @@ def _positive(value):
     return seconds
 
 
+def create_automatic_recovery(session):
+    if session.run_spec.recovery_policy is not None:
+        return ExperimentalRecovery(session)
+    return AutomaticRecovery(session)
+
+
 def validate_policy(auto_recovery_retry_delays=(), review_candidate_ttl=None, *, dormant_stop_propagation=False):
     delays = auto_recovery_retry_delays
     if isinstance(delays, str):
@@ -58,14 +64,11 @@ class Episode:
 
 
 class ExperimentalRecovery(AutomaticRecovery):
-    def __init__(self, session, delays, review_candidate_ttl, *, dormant_stop_propagation=False):
+    def __init__(self, session):
         super().__init__(session)
-        self.ttl = review_candidate_ttl
-        self.offsets = tuple(accumulate(delays))
-        self.policy = dict(retry_delays_seconds=list(delays), retry_offsets_seconds=list(self.offsets),
-                           review_candidate_ttl_seconds=self.ttl, dormant_blocks_d05=bool(delays),
-                           clock="accepted_main_source_time")
-        self.policy["dormant_stop_propagation"] = dormant_stop_propagation
+        self.policy = session.run_spec.recovery_policy
+        self.ttl = session.run_spec.review_candidate_ttl
+        self.offsets = tuple(self.policy["retry_offsets_seconds"])
         self.events = []
         self.checkpoint = None
         self.manifests_pending = False

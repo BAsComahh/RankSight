@@ -149,9 +149,6 @@ class UnitRoster:
             number += 1
         return number, f"{type_id}{separator}{number}"
 
-    def next_unit_id(self, type_id):
-        return self._next(type_id)[1]
-
     def bind(self, object_id, type_id, *, source_entry_id=None):
         object_id = int(object_id)
         if source_entry_id is not None and (type_id, source_entry_id) not in self.registration_entries:

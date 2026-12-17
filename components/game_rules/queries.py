@@ -6,7 +6,7 @@ from fractions import Fraction
 from itertools import chain
 
 from . import geometry as g
-from .scene import find_unit, rule_warnings, special_rules, validate_scene
+from .scene import find_unit, rule_warnings, special_rules, tray_provenance, validate_scene
 
 
 def measure_distance(scene, a_id, b_id):
@@ -15,12 +15,14 @@ def measure_distance(scene, a_id, b_id):
     p, q = g.closest_points(a['corners_mm'], b['corners_mm'])
     distance = math.dist(p, q)
     retained = list(dict.fromkeys(unit['unit_id'] for unit in (a, b) if unit.get('tray_source') == 'retained'))
-    warnings = dict.fromkeys(scene['warnings'])
+    warnings = list(dict.fromkeys(scene['warnings']))
     for uid in retained:
-        warnings[f'{uid}: using occluded (retained) tray position.'] = None
+        message = f'{uid}: using occluded (retained) tray position.'
+        if message not in warnings:
+            warnings.append(message)
     return {'status': 'ok', 'distance_mm': distance, 'distance_in': distance / 25.4,
             'point_a_mm': p, 'point_b_mm': q, 'retained_units': retained,
-            'warnings': list(warnings)}
+            'tray_provenance': tray_provenance((a, b), warnings), 'warnings': warnings}
 
 
 def _height(unit, scene, warnings, observer=False):
@@ -58,6 +60,7 @@ def line_of_sight(scene, a_id, b_id, samples=9):
     warnings = rule_warnings(scene, scene['units'])
     warnings.append('LOS searches finite front-edge/base-edge samples; a clear ray is a witness, unsuccessful sampling is inconclusive.')
     result = {'status': 'unavailable', 'reason': '', 'warnings': warnings,
+              'tray_provenance': tray_provenance(scene['units'], warnings),
               'retained_units': [unit['unit_id'] for unit in scene['units'] if unit.get('tray_source') == 'retained']}
     if isinstance(samples, bool) or not isinstance(samples, int) or not 2 <= samples <= 101:
         raise ValueError('samples must be an integer from 2 to 101')
@@ -698,9 +701,10 @@ def line_of_sight_many(scene, observer_id, *, front_edge=None, samples=13, cance
     warnings = rule_warnings(scene, scene['units'])
     if not complete:
         warnings.append('A registered unit has no valid tray; occlusion geometry is incomplete.')
+    provenance = tray_provenance(scene['units'], warnings)
     observer_retained = observer.get('tray_source') == 'retained'
     unavailable = {'status': 'unavailable', 'mode': 'los_many', 'observer_id': observer_id,
-                   'observer_retained': observer_retained, 'geometry_complete': complete, 'warnings': warnings}
+                   'tray_provenance': provenance, 'observer_retained': observer_retained, 'geometry_complete': complete, 'warnings': warnings}
     side = observer['side']
     if side is None:
         return dict(unavailable, reason=f'Enter Side for {observer_id} to check enemy LOS.')
@@ -782,7 +786,7 @@ def line_of_sight_many(scene, observer_id, *, front_edge=None, samples=13, cance
     visible = sum(target['status'] == 'clear' for target in targets)
     blocked = sum(target['status'] == 'blocked' for target in targets)
     return {'status': 'ok', 'mode': 'los_many', 'observer_id': observer_id, 'front_edge': edge,
-            'observer_retained': observer_retained, 'observer_height': ah,
+            'tray_provenance': provenance, 'observer_retained': observer_retained, 'observer_height': ah,
             'observer_corners_mm': corners, 'front_arc_mm': arc_rays,
             'geometry_complete': complete, 'targets': targets, 'ignored_no_height_units': ignored_units,
             'ignored_no_height_terrain': ignored_terrain, 'ignored_no_height': ignored, 'warnings': warnings,

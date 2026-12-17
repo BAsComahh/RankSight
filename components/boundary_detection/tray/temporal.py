@@ -5,14 +5,15 @@ import cv2
 import numpy as np
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrayStability:
     centroid_pct: float = 5.0
     min_mask_iou: float = 0.90
     failed_retry_seconds: float = 5.0
 
     def __post_init__(self):
-        if (not np.isfinite((self.centroid_pct, self.min_mask_iou, self.failed_retry_seconds)).all() or
+        values = (self.centroid_pct, self.min_mask_iou, self.failed_retry_seconds)
+        if (any(type(value) not in (int, float) for value in values) or not np.isfinite(values).all() or
                 not 0 < self.centroid_pct <= 100 or not 0 < self.min_mask_iou <= 1 or self.failed_retry_seconds <= 0):
             raise ValueError("Invalid tray stability thresholds")
 

@@ -1,6 +1,6 @@
 # Mini-rulebook geometry prototype
 
-`validate_scene`, `measure_distance`, `line_of_sight`, and `reachable_poses`
+`validate_scene`, `measure_distance`, `line_of_sight`, `line_of_sight_many`, and `reachable_poses`
 accept plain scene dictionaries. The core planar geometry uses the Python
 standard library. The movement module imports NumPy to pack compact `SpanBatch`
 results. Queries load no model, UI or GPU backend. Distances use millimetres
@@ -8,6 +8,12 @@ internally and 25.4 mm/inch.
 The screen plane is x-right/y-down. `heading_deg` describes the outward normal
 of the declared front edge, clockwise from screen-right. Corners retain their
 cyclic order and original front-edge index after a rotation.
+
+Queries include `tray_provenance` keyed by unit ID, even when unavailable.
+Distance includes only its endpoints. Both LOS modes and Move include the whole
+scene. Each entry carries a nonempty `tray_source` string or null (including
+legacy `accepted`) and a boolean or null `needs_review`. Missing fields stay
+unknown. Only explicit true flags contribute to the combined review warning.
 
 The frontend keeps original-video pixel anchors for trays, terrain and facing.
 `RuleState.scene(..., source_to_plane=...)` projects those anchors into one
@@ -74,8 +80,12 @@ both ends, interior overlap events and evenly spaced subdivisions at most
 `distance_steps` (1–20) uses at least six divisions and excludes `station_step_mm`.
 The base grid includes straight travel and both 90° limits. Change Facing also
 includes all cardinal turns and reuses the zero sample at 360°. After the base
-scan, clearance, blocker or interval-count changes and distance jumps above
-25.4 mm trigger bisection down to 3.75°. Disable `refine_second_pivot` to keep
+scan, changes in clearance, blocker, legal interval topology, terrain piece,
+entry or exit axis, or contact order trigger bisection down to 3.75°. So do
+jumps above 25.4 mm in the travel limit, either endpoint of any legal
+interval or a terrain contact within travel range. Each sweep triangulates
+all terrain once. Passable pieces affect sampling only. Illegal pivot
+endpoints inform subdivision and cannot become path witnesses. Disable `refine_second_pivot` to keep
 the base resolution for second turns.
 
 Advance considers consecutive and terminal pivots. Only exactly equal normalized
@@ -106,6 +116,9 @@ backing. Split `hull_points` by `hull_counts` for individual convex polygons.
 Call `spans.path_prefix(i)` to reconstruct one path from a shared pre-turn
 prefix and the signed final pivot. An unavailable order has zero spans.
 See [the design and controlled comparisons](../../项目思路.md#live-move-stage2).
+
+Other units with Yielding are listed in a warning. Ordinary collision checks
+remain in force and can underestimate reach.
 
 Engaged permits only Halt here. Wavering permits Halt, Change Facing and Back.
 Only translations require positive Speed. Individuals use the selected facing,

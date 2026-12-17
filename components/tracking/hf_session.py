@@ -1,10 +1,56 @@
 """Session storage used by the installed Transformers 5.18.0 video backends."""
 
+from __future__ import annotations
+
 from contextlib import contextmanager
 from functools import partial
+from typing import TYPE_CHECKING, Any
 from weakref import proxy
 
 from components.torch_runtime import resolve_device
+
+
+if TYPE_CHECKING:
+    from transformers.models.sam2_video.modeling_sam2_video import Sam2VideoInferenceSession
+    from transformers.models.sam3_tracker_video.modeling_sam3_tracker_video import Sam3TrackerVideoInferenceSession
+
+    VideoSession = Sam2VideoInferenceSession | Sam3TrackerVideoInferenceSession
+
+
+TRANSFORMERS_VERSION = "5.18.0"
+_SESSION = ("processed_frames", "video_height", "video_width", "max_vision_features_cache_size",
+            "_obj_id_to_idx", "_obj_idx_to_id", "obj_ids", "point_inputs_per_obj", "mask_inputs_per_obj",
+            "output_dict_per_obj", "frames_tracked_per_obj", "obj_with_new_inputs")
+
+
+def require_transformers() -> None:
+    import transformers
+
+    if transformers.__version__ != TRANSFORMERS_VERSION:
+        raise RuntimeError(f"Video tracking requires Transformers {TRANSFORMERS_VERSION}, "
+                           f"imported {transformers.__version__} from {transformers.__file__}")
+
+
+def validate_session(session: VideoSession, *, configured: bool = False, edge: bool = False) -> None:
+    """Reject layout drift before installing callbacks or reading checkpoint fields."""
+    names = {"Sam2VideoInferenceSession"}
+    if not edge:
+        names.add("Sam3TrackerVideoInferenceSession")
+    expected = {*_SESSION, "cache", "dtype", "inference_device", "inference_state_device", "video_storage_device"}
+    cache = {"_vision_features", "inference_device", "inference_state_device", "max_vision_features_cache_size"}
+    if configured:
+        expected.add("store_output")
+        cache.add("cache_vision_features")
+    if (type(session).__name__ not in names or set(vars(session)) != expected
+            or set(vars(session.cache)) != cache
+            or not isinstance(session.cache._vision_features, dict)
+            or not all(isinstance(getattr(session, name), dict) for name in (
+                "_obj_id_to_idx", "_obj_idx_to_id", "output_dict_per_obj", "frames_tracked_per_obj",
+                "point_inputs_per_obj", "mask_inputs_per_obj"))
+            or not isinstance(session.obj_ids, list) or not isinstance(session.obj_with_new_inputs, list)
+            or not callable(getattr(session, "store_output", None))
+            or not callable(getattr(session.cache, "cache_vision_features", None))):
+        raise ValueError("Unsupported Transformers video session or feature cache layout")
 
 
 def _store_output_pageable(
@@ -49,14 +95,13 @@ def _cache_vision_features_pageable(self, frame_idx, features):
     self._vision_features[frame_idx] = cached
 
 
-def configure_video_session(session, device):
+def configure_video_session(session: VideoSession, device: Any, *, edge: bool = False) -> VideoSession:
     """Avoid hipHostMalloc pinned-memory accumulation and redundant 1-frame feature transfers."""
-    if session is None:
-        return None
-    if hasattr(session, "cache") and session.cache is not None:
-        session.cache.inference_state_device = device
-        # A callback stored on its owner must not keep that owner alive.
-        session.cache.cache_vision_features = partial(_cache_vision_features_pageable, proxy(session.cache))
+    require_transformers()
+    validate_session(session, edge=edge)
+    session.cache.inference_state_device = device
+    # A callback stored on its owner must not keep that owner alive.
+    session.cache.cache_vision_features = partial(_cache_vision_features_pageable, proxy(session.cache))
     session.store_output = partial(_store_output_pageable, proxy(session))
     return session
 
@@ -87,7 +132,7 @@ def profile_vision_stages(model, session, index, stamp, timings):
             del model._prepare_vision_features
 
 
-def prune_video_session(session, model, current_idx):
+def prune_video_session(session: VideoSession, model: Any, current_idx: int) -> None:
     """Bound streaming session state to the exact windows read by Transformers 5.18.0."""
     import torch
 
@@ -151,7 +196,7 @@ def prune_video_session(session, model, current_idx):
                 tracked.pop(k, None)
 
 
-def video_session_diagnostics(session):
+def video_session_diagnostics(session: VideoSession | None) -> dict:
     """Return lightweight counts and byte totals for a Transformers video inference session."""
     import torch
 

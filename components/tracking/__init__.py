@@ -1,13 +1,9 @@
 """EdgeTAM video tracking initialized from the same registered instance masks."""
 
 from pathlib import Path
-import sys
+from .dependencies import enable_tracking_dependencies
 
-
-def enable_tracking_dependencies():
-    dependencies = Path(__file__).resolve().parents[2] / "outputs/tracking_dependencies"
-    if dependencies.is_dir() and str(dependencies) not in sys.path:
-        sys.path.insert(0, str(dependencies))
+__all__ = ["create_tracker", "enable_tracking_dependencies"]
 
 
 def create_tracker(name="edgetam", *, model_id=None, device=None, cache_dir=None):

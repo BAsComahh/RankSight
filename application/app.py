@@ -9,7 +9,6 @@ from .config import DEFAULT_BOARD_SIZE_IN, DEFAULT_OUTPUT_DIR, DEFAULT_UNITS
 from .session import MatchSession
 from .registration_archive import archive_root, validate_archive_outputs
 from .task_worker import default_timing_dir
-from .replay import Replay
 from .geometry import GeometryQueries
 from .scene_editing import SceneEditing
 from .debug_capture import save_debug_capture
@@ -36,16 +35,16 @@ class MatchApplication:
             data.units = data.units.with_list("A", data.units.payload, source=str(DEFAULT_UNITS))
         self._pixels = PixelCache()
         self._session = MatchSession(video, data, sample=self._sample_raw, **options)
+        self.run_spec = self._session.run_spec
         self.registration = self._session.registration
         self.calibration = self._session.calibration
         self.recovery = self._session.recovery
-        self.replay = Replay(self._session)
-        self.geometry = GeometryQueries(self._session)
-        self.scene_editing = SceneEditing(self._session, self.geometry, self.replay)
+        self.replay = self._session.replay
+        self.geometry = GeometryQueries(self._session, authorize=lambda: self._session.commands.require("geometry"))
+        self.scene_editing = SceneEditing(self._session, self.geometry)
         self._snapshot = self._snapshot_key = None
         self._snapshot_catalog_owner = self._snapshot_catalog = None
         self._revision = 0
-        self._debug_was_playing = None
         if registration_archive is not None:
             receipt = self.registration.load_archive(registration_archive, source_proof=registration_source_proof)
             if receipt.status == "rejected":
@@ -90,33 +89,20 @@ class MatchApplication:
     def present(self, reference):
         # Re-presenting the same frame can replace its pixel storage.
         sample = self._session.source_sample() if reference == self.frame_ref() else self._sample_raw(reference)
-        self._session.presented_frame = sample
+        self._session.present(sample)
         self._pixels.retain_sample(self._pixel_scope(), sample)
 
     @command
     def start(self, overlay=None, now=None):
         session = self._session
-        if session.closed or self.debug_paused:
-            raise ValueError("Cannot start a closed or debug-paused match.")
-        if not session.startup_ready or session.model_failed:
-            raise ValueError("Wait for models and registration preparation before starting playback")
-        if session.source.frame_index >= session.end_index:
-            raise ValueError("End of video interval. R restarts.")
+        session.commands.require("start")
         deferred = session.defer_registration(lambda drain_time: self.start(overlay, now=drain_time), start=True)
         if deferred is not None:
             return deferred
         receipt = self.registration.finish_registration(overlay)
         if receipt.status != "accepted":
             return receipt
-        session.playback_started = True
-        if not session.worker.tracker_initialized:
-            session.pending_play = True
-            session.note = f"Initializing {session.worker.tracker_name} from registered masks before starting the video."
-            session.schedule(now)
-        else:
-            session.start_stream(now)
-        session.mark_changed()
-        return CommandReceipt("pending" if session.pending_play else "accepted", request_id=session.generation)
+        return session.begin_playback(now)
 
     def snapshot(self):
         session, data = self._session, self._session.data
@@ -169,21 +155,15 @@ class MatchApplication:
 
     @property
     def debug_paused(self):
-        return self._debug_was_playing is not None
+        return self._session.debug_paused
 
     @command
     def pause_debug(self):
-        session = self._session
-        if (session.closed or self.debug_paused or not session.playback_started or session.pending_play
-                or self.replay.active or self.recovery.active or self.calibration.active):
-            raise ValueError("Open Debug from Live after tracking has started.")
-        self._debug_was_playing = session.playing
-        session.pause_source()
+        self._session.pause_debug()
 
     @command
     def save_debug(self):
-        if self._session.closed or not self.debug_paused:
-            raise ValueError("Pause Live in Debug before saving a snapshot.")
+        self._session.commands.require("debug_action")
         state = self.snapshot()
         if state.reference_folder is None:
             raise ValueError("The current match has no completed registration.")
@@ -194,17 +174,11 @@ class MatchApplication:
 
     @command
     def resume_debug(self):
-        if not self.debug_paused:
-            return
-        was_playing, self._debug_was_playing = self._debug_was_playing, None
-        if was_playing and not self._session.closed:
-            self._session.resume_source()
+        self._session.resume_debug()
 
     @command
     def reset(self):
-        if self._session.closed:
-            return CommandReceipt("rejected", "Match is closed.")
-        self._debug_was_playing = None
+        self._session.commands.require("reset")
         self.replay.clear()
         self.geometry.clear()
         self.calibration.cancel_recalibration()
@@ -217,7 +191,6 @@ class MatchApplication:
     def close(self):
         if self._session.closed:
             return self._session.close()
-        self.replay.close()
         self.geometry.close()
         self.calibration.cancel_recalibration()
         self.calibration.close()

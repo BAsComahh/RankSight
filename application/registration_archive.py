@@ -181,6 +181,7 @@ def read_archive(path, video, *, source_proof=None):
             if dimension is None or not masks[obj].any():
                 continue
             trays[obj] = dict(method="archive", fit_method="archive", corners_plane=corners.tolist(),
+                tray_source=unit.get("tray_source"), needs_review=unit.get("needs_review"),
                 corners_image=transform_points(corners, np.linalg.inv(plane)).tolist(), center_plane=corners.mean(axis=0).tolist(),
                 mask_coverage=None, edge_support=None, observation_frame_index=index,
                 cache_context=(tuple(plane.ravel()), (dimension["width_mm"], dimension["depth_mm"]), tuple(frame.shape[:2])),

@@ -67,7 +67,7 @@ def load_config(path=DEFAULT_CONFIG):
     }
     switches = {key: True for key, _ in PIPELINE + CONSTRAINTS}
     switches.update(length_filter=True, merge_source_length=False)
-    region_pct = 100 / 3
+    region_pct = 30.0
     geometry = dict(LENGTH_DEFAULTS_PCT)
     for section, settings in data.items():
         if section == "geometry":

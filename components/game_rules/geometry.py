@@ -101,18 +101,6 @@ def hull(points):
     return halves[0] + halves[1]
 
 
-def convex_overlap(a, b):
-    """Separating-axis check; contact without positive area is allowed."""
-    for poly in (a, b):
-        for p, q in edges(poly):
-            v = sub(q, p)
-            axis = (-v[1], v[0])
-            pa, pb = [dot(x, axis) for x in a], [dot(x, axis) for x in b]
-            if min(max(pa), max(pb)) - max(min(pa), min(pb)) <= EPS * max(1, math.hypot(*axis)):
-                return False
-    return True
-
-
 def triangles(poly, *, cancel=None):
     """Ear clipping of an already validated simple polygon (either winding)."""
     remaining = list(poly if area(poly) > 0 else poly[::-1])
@@ -201,7 +189,8 @@ def sweep_slabs(obstacle, fixed_axes, offsets, moving_axes, direction):
 def overlap_interval(slabs, origin):
     """Intersect open SAT intervals. Keep exact contacts, even at t=0."""
     enter, leave = -math.inf, math.inf
-    for axis, low, high, velocity in slabs:
+    enter_axis = leave_axis = -1
+    for index, (axis, low, high, velocity) in enumerate(slabs):
         start = dot(origin, axis)
         if abs(velocity) < 1e-14:
             if start <= low + EPS or start >= high - EPS:
@@ -215,11 +204,14 @@ def overlap_interval(slabs, origin):
             b = 0.0
         if velocity < 0:
             a, b = b, a
-        enter = max(enter, a / velocity)
-        leave = min(leave, b / velocity)
+        a, b = a / velocity, b / velocity
+        if a > enter:
+            enter, enter_axis = a, index
+        if b < leave:
+            leave, leave_axis = b, index
         if enter >= leave:
             return None
-    return enter, leave
+    return enter, leave, enter_axis, leave_axis
 
 
 def landing_intervals(limit, exclusions):

@@ -6,7 +6,7 @@ from math import isfinite, ulp
 
 import numpy as np
 
-from application import config
+from . import defaults
 
 
 @dataclass
@@ -56,13 +56,14 @@ def within_area_bounds(ratio, low, high):
     return low - 4 * ulp(low) <= ratio <= high + 4 * ulp(high)
 
 
-def usable_propagation(prediction, nominal_areas, *, take_ownership=False):
+def usable_propagation(prediction, nominal_areas, *, take_ownership=False,
+                       area_bounds=(defaults.CL06_MIN_AREA_RATIO, defaults.CL06_MAX_AREA_RATIO)):
     """Only the caller's freshly stacked publication buffer can be consumed in place."""
     masks = prediction["masks"] if take_ownership else prediction["masks"].copy()
     for index, obj in enumerate(prediction["object_ids"]):
         if obj in nominal_areas:
             ratio = np.count_nonzero(masks[index]) / nominal_areas[obj]
-            if not within_area_bounds(ratio, config.CL06_MIN_AREA_RATIO, config.CL06_MAX_AREA_RATIO):
+            if not within_area_bounds(ratio, *area_bounds):
                 masks[index] = False
     return {**prediction, "masks": masks}
 
@@ -87,12 +88,15 @@ def withhold_objects(prediction, inactive, unavailable):
             if key in published:
                 published[key] = {obj: row for obj, row in published[key].items() if obj not in excluded}
         if "reused_object_ids" in published:
-            published["reused_object_ids"] = [obj for obj in published["reused_object_ids"] if obj not in excluded]
+            reused = [obj for obj in published["reused_object_ids"] if obj not in excluded]
+            published["reused_object_ids"] = reused
+            if published.get("static_reuse") is not None:
+                published["static_reuse"] = {**published["static_reuse"], "reused_ids": reused}
     return published
 
 
 def update_tracking(records, roster, prediction, metadata, disappearance_seconds, *, resume_visible_masks=False,
-                    dormant_ids=()):
+                    dormant_ids=(), recovery_observations=defaults.D05_RECOVERY_CONSECUTIVE_OBSERVATIONS):
     """Annotate raw results, with same-ID mask return enabled for live propagation."""
     stamp = metadata["timestamp_seconds"]
     if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not isfinite(stamp) or stamp < 0:
@@ -131,7 +135,7 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
             elif (object_id not in reused and record.status == "failed" and resume_visible_masks
                   and fresh and record.recovery_update_error is None):
                 record.usable_streak += 1
-            if usable and (record.status != "failed" or record.usable_streak >= config.D05_RECOVERY_CONSECUTIVE_OBSERVATIONS):
+            if usable and (record.status != "failed" or record.usable_streak >= recovery_observations):
                 record.status, record.disappeared_time = "tracking", None
                 record.usable_streak = 0
                 record.recovery_phase = record.recovery_note = None
@@ -144,6 +148,7 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
             if (object_id not in reused and record.status == "tracking" and record.visibility and tray is not None
                     and tray.get("observation_kind") != "static_reuse"):
                 record.last_accepted_position = {
+                    "tray_source": tray.get("tray_source"), "needs_review": tray.get("needs_review"),
                     "corners_mm": deepcopy(tray["corners_plane"]), "frame_index": frame_index,
                     "corners_source": deepcopy(tray.get("corners_source")),
                     "center_source": deepcopy(tray.get("center_source")),

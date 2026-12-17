@@ -81,11 +81,14 @@ def validate_static_reuse_neighbor_mode(mode):
 
 class StaticUnitLedger:
     def __init__(self, heartbeat_interval=config.STATIC_REUSE_HEARTBEAT_INTERVAL,
-                 neighbor_mode=config.STATIC_REUSE_NEIGHBOR_MODE):
+                 neighbor_mode=config.STATIC_REUSE_NEIGHBOR_MODE, *, predicate=None,
+                 neighbor_margin_px=config.STATIC_REUSE_NEIGHBOR_MARGIN_PX):
         if type(heartbeat_interval) is not int or heartbeat_interval < 0:
             raise ValueError("Static reuse heartbeat interval must be a non-negative integer")
         self.heartbeat_interval = heartbeat_interval
         self.neighbor_mode = validate_static_reuse_neighbor_mode(neighbor_mode)
+        self.neighbor_margin_px = neighbor_margin_px
+        self._predicate = predicate
         self.epochs = {}
         self.references = {}
         self.pending_conflict_wake_ids = set()
@@ -94,6 +97,8 @@ class StaticUnitLedger:
 
     @property
     def predicate(self):
+        if self._predicate is not None:
+            return dict(self._predicate)
         return dict(min_gray_std=config.STATIC_REUSE_MIN_GRAY_STD,
                     min_correlation=config.STATIC_REUSE_MIN_CORRELATION,
                     residual_threshold=config.STATIC_REUSE_RESIDUAL_THRESHOLD,
@@ -194,7 +199,7 @@ class StaticUnitLedger:
                     box = _tray_bounds(np.asarray(tray.get("corners_image")), frame.shape[:2])
                 if box is not None:
                     bounds.append(box)
-            margin = config.STATIC_REUSE_NEIGHBOR_MARGIN_PX
+            margin = self.neighbor_margin_px
             for obj, ref in tuple(frozen.items()):
                 if any(_near(box, ref.tray_bounds, margin) for box in bounds):
                     wake[obj] = "neighbor"
@@ -218,9 +223,7 @@ class StaticUnitLedger:
         version = metadata["calibration_version"]
         frame, stamp = metadata["frame_index"], metadata["timestamp_seconds"]
         for obj, token in tuple(self.pending_validation.items()):
-            if token[3:] < (frame, stamp):
-                self.invalidate((obj,))
-            elif token == (generation, version, epochs.get(obj), frame, stamp):
+            if token == (generation, version, epochs.get(obj), frame, stamp):
                 tray = prediction["trays"].get(obj)
                 if (obj not in reused_ids and obj not in prediction.get("tray_errors", {})
                         and obj not in touched_ids and obj in unit_scopes
@@ -317,7 +320,8 @@ class StaticUnitLedger:
                     scope=self.scope, last_observation=self.last_observation)
 
     def import_state(self, state):
-        self.neighbor_mode = validate_static_reuse_neighbor_mode(state["neighbor_mode"])
+        if validate_static_reuse_neighbor_mode(state["neighbor_mode"]) != self.neighbor_mode:
+            raise ValueError("Checkpoint static reuse neighbor mode differs from RunSpec")
         self.epochs = dict(state["epochs"])
         self.pending_validation = dict(state["pending_validation"])
         self.pending_conflict_wake_ids = set(state["pending_conflict_wake_ids"])

@@ -4,7 +4,6 @@
 # Image processing and desktop previews.
 numpy==2.5.2
 opencv-python==5.0.0.93
-matplotlib==3.11.2
 Pillow==12.3.0
 
 # Qt desktop client.
@@ -21,5 +20,3 @@ torchvision==0.28.0
 transformers==5.18.0
 
 # SAM3/DINOv2 weights are cached separately; they are not installed by pip.
-# Real-ESRGAN uses the official Vulkan runtime in vendor/real_esrgan/.
-# See components/real_esrgan/README.md for its setup (no Python package needed).

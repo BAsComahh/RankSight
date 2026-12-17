@@ -1,7 +1,6 @@
 """Table calibration and the isolated B08 replacement transaction."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from time import perf_counter
 import numpy as np
 import cv2
 from components.boundary_detection.table import detect_table
@@ -9,6 +8,7 @@ from components.homography import warp_table
 from components.homography.geometry import CORNER_NAMES
 from components.recalibration import prepare_recalibration
 from .contracts import command, CommandReceipt, freeze
+from .task_worker import TaskRequest
 from .tray_worker import build_tray_context
 
 def _confirmed_boundary(boundary, homography, board_size_mm):
@@ -52,7 +52,8 @@ class Calibration:
     @command
     def detect_corners(self, reference):
         """Analyze the referenced raw image without applying a calibration."""
-        if self._session.closed or (self._data.board.homography is not None and not self.active):
+        self._session.commands.require("calibration_edit" if self.active else "registration")
+        if self._data.board.homography is not None and not self.active:
             raise ValueError("Open table calibration before detecting corners.")
         snapshot = self._sample(reference)
         identity = self._detection_context()
@@ -83,9 +84,7 @@ class Calibration:
 
     @command
     def confirm_table(self, corners, boundary, *, board_size_in=None):
-        self._session.require_registration_idle()
-        if self._session.closed or self._session.registration_locked:
-            raise ValueError("Use B08 to recalibrate after registration.")
+        self._session.commands.require("registration")
         session = self._session
         repeat = self._data.board.homography is not None
         if repeat and session.registration.has_draft_edits():
@@ -97,18 +96,7 @@ class Calibration:
             raise ValueError("Board length and width must be positive inch dimensions.")
         result = warp_table(self._session.initial_frame, corners, board_size=size_mm)
         boundary_record = _confirmed_boundary(boundary, result, size_mm)
-        if repeat:
-            # Retire only an old prepare. The initial load still owns its success or failure.
-            request = session.worker.request
-            if request and request["kind"] == "prepare":
-                session.generation += 1
-                session.needs_reset = True
-            if session.startup_ready:
-                session.needs_reset = True
-            session.needs_prepare = True
-            session.startup_ready = False
-            session.presented_frame = None
-        self._session.cancel_terrain_registration()
+        session.prepare_table(repeat=repeat)
         # An independent input calibration applies only to the first confirmation.
         if not repeat and self._data.board.source_to_plane is not None:
             scale = np.diag([*(size_mm / self._data.board.board_size_mm), 1.0])
@@ -125,44 +113,39 @@ class Calibration:
         self._data.record_calibration(self._session.frame_metadata())
         self._session.configure_trays()
         self._session.mark_changed()
-        self._session.note = "Table focused. Preparing SAM3 features for the rectified first frame."
+        self._session.publish_note("Table focused. Preparing SAM3 features for the rectified first frame.")
         return CommandReceipt("accepted")
 
     @command
     def begin_recalibration(self):
-        if self._session.closed or not self._session.playback_started or self._session.pending_play:
-            raise ValueError("Start playback before recalibrating the table.")
-        if self._session.model_failed:
-            raise ValueError("Resolve the tracking error before recalibrating.")
-        if self._session.recovery.committing:
-            raise ValueError("Wait for the confirmed recovery before recalibrating.")
-        self._session.recovery.cancel()
+        self._session.commands.require("recalibrate")
         raw = self._session.source.frame
         self._session.automatic_recovery.invalidate("Recalibration invalidated the recovery candidate")
         self._context = {"frame_index": self._session.source.frame_index,
                         "token": object(), "draft": None, "pending": None, "error": None}
-        self._session.note = "Live recalibration. Select the table corners. Esc cancels."
+        self._session.publish_note("Live recalibration. Select the table corners. Esc cancels.")
         return CommandReceipt("accepted", request_id=id(self._context["token"]), value=freeze(raw))
 
     @command
     def cancel_recalibration(self):
+        if self._session.closed:
+            raise ValueError("Match is closed.")
         if self._context is None:
             return CommandReceipt("accepted", self._session.note)
         self._context = None
         self._session.automatic_recovery.recalibration_cancelled()
-        self._session.note = "Recalibration cancelled; previous calibration and tracking retained."
+        self._session.publish_note("Recalibration cancelled; previous calibration and tracking retained.")
         return CommandReceipt("accepted")
 
     @command
     def apply_recalibration(self, corners, boundary, *, board_size_in):
+        self._session.commands.require("calibration_edit")
         context = self._context
         if context is None or context["draft"] is not None or context["pending"] is not None:
             return CommandReceipt("rejected", self._session.note)
-        if self._session.model_failed:
-            raise ValueError("Resolve the tracking error before applying recalibration.")
         context["pending"] = (deepcopy(corners), deepcopy(boundary), np.asarray(board_size_in, dtype=float) * 25.4)
         context["error"] = None
-        self._session.note = "Waiting for a matching observation; source playback continues."
+        self._session.publish_note("Waiting for a matching observation; source playback continues.")
         return CommandReceipt("pending", request_id=id(context["token"]))
 
     def submit_pending(self):
@@ -178,11 +161,10 @@ class Calibration:
                 extra = ({"static_reuse_epochs": ledger.snapshot_epochs(backend.object_ids),
                           "static_wake_reasons": dict.fromkeys(backend.object_ids, "scope")}
                          if ledger is not None else {})
-                self._session.worker.submit("propagate", frame=self._data.current.frame,
+                self._session.worker.submit(TaskRequest("propagate", frame=self._data.current.frame,
                                            metadata=self._session.frame_metadata(), generation=self._session.generation,
-                                           raw_frame=self._session.source.frame, **extra)
-                self._session.last_submitted_frame = self._session.source.frame_index
-                self._session.next_inference_time = perf_counter() + self._session.inference_interval
+                                           raw_frame=self._session.source.frame, **extra))
+                self._session.advance_inference_clock(self._session.source.frame_index)
                 return True
             return False
         corners, boundary, size = context["pending"]
@@ -194,7 +176,7 @@ class Calibration:
             board.table_boundary = _confirmed_boundary(boundary, board.homography, board.board_size_mm)
         except (ValueError, cv2.error) as error:
             context["pending"] = None
-            self._session.note = f"Recalibration not applied: {error}"
+            self._session.publish_note(f"Recalibration not applied: {error}")
             context["error"] = self._session.note
             return False
         tray_context = build_tray_context(draft["board"], self._data.units)
@@ -202,12 +184,12 @@ class Calibration:
         for key in ("frame_index", "timestamp_seconds", "source_timestamp_seconds"):
             if key in metadata:
                 source_metadata[key] = metadata[key]
-        self._session.worker.submit("recalibrate", frame=draft["frame"], prediction=draft["prediction"],
+        self._session.worker.submit(TaskRequest("recalibrate", frame=draft["frame"], prediction=draft["prediction"],
                            metadata=source_metadata, raw_frame=raw, calibration_token=context["token"],
-                           generation=self._session.generation, tray_context=tray_context)
+                           generation=self._session.generation, tray_context=tray_context))
         context["draft"] = draft
         context["pending"] = None
-        self._session.note = "Preparing tracking in the new calibration. Unit identities remain locked."
+        self._session.publish_note("Preparing tracking in the new calibration. Unit identities remain locked.")
         return True
 
     def accept_result(self, request, prediction, error):
@@ -216,14 +198,13 @@ class Calibration:
             return False
         if error is not None or prediction is None or not any(mask.any() for mask in prediction["masks"]):
             context["draft"] = None
-            self._session.note = f"Recalibration failed: {error or 'No usable initialized masks'}. Old tracking retained."
+            self._session.publish_note(f"Recalibration failed: {error or 'No usable initialized masks'}. Old tracking retained.")
             context["error"] = self._session.note
             return False
         self.commit_recalibration(request)
         return True
 
     def commit_recalibration(self, request):
-        self._session.trays.invalidate()
         context = self._context
         draft = context["draft"]
         worker = self._session.worker
@@ -232,15 +213,5 @@ class Calibration:
         worker.tracker = backend
         worker.tracker_initialized = True
         worker.tray_context = request["tray_context"]
-        self._data.board, self._data.rules = draft["board"], draft["rules"]
-        self._data.current.frame = self._session._warp_frame(self._session.source.frame)
-        self._session.initial_frame = request["raw_frame"]
-        self._session.registration_start_frame = request["metadata"]["frame_index"]
-        self._data.record_calibration(request["metadata"])
-        self._data.calibrations[-1]["unseeded_units"] = draft["unseeded_units"]
-        self._session.last_submitted_frame = request["metadata"]["frame_index"]
-        self._session.next_inference_time = perf_counter() + self._session.inference_interval
-        self._session.pending_trays.clear()
-        self._session.generation += 1
-        self._session.automatic_recovery.recalibrated(request["metadata"])
+        self._session.install_recalibration(request, draft)
         self._context = None

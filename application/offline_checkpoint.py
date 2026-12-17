@@ -1,11 +1,11 @@
 """Immutable, trusted same-build checkpoints for the offline EdgeTAM runner."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import file_digest, sha256
 from importlib.metadata import PackageNotFoundError, version
 import json
-from math import floor, isfinite
+from math import floor, isfinite, prod
 import os
 from pathlib import Path
 import pickle
@@ -17,15 +17,16 @@ from tempfile import TemporaryDirectory
 import cv2
 import numpy as np
 
-from application import config
 from components.file_io import rename_path
-from components.history import HistoryStore
+from components.history import HistoryStore, SCHEMA_VERSION
+from components.registration.units import UnitRoster
 from components.torch_runtime import bind_cuda_device, resolve_device
 from components.tracking.edgetam import _MODEL_ID, _REVISION
 from components.tracking.edgetam_checkpoint import TRANSFORMERS_VERSION, capture_tracker, restore_tracker
 from components.tracking.recovery import RecoveryCandidate
 
-from .offline import MANIFEST, read_packed_sample, unpack_sample_masks
+from .offline import MANIFEST, read_packed_sample
+from .run_spec import behavioral_identity, flat_behavior
 
 FORMAT = 1
 _INDEX = "checkpoint.json"
@@ -73,6 +74,26 @@ def _tree(root):
 
 def _stable_hash(data):
     return sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+_DIGEST = "capsule_sha256"
+_BOUNDARY = ("second", "frame", "history_cutoff", "policy_cutoff")
+
+
+def checkpoint_identity(meta):
+    identity = {key: meta[key] for key in _BOUNDARY}
+    if any(type(value) is not int or value < 0 for value in identity.values()) or not identity["history_cutoff"]:
+        raise ValueError("Invalid checkpoint boundary")
+    if _DIGEST in meta:
+        digest = meta[_DIGEST]
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("Invalid checkpoint capsule digest")
+        identity[_DIGEST] = digest
+    return identity
+
+
+def _capsule_digest(meta):
+    return _stable_hash({key: value for key, value in meta.items() if key != _DIGEST})
 
 
 def source_guard(archive, video, *, video_path):
@@ -157,18 +178,21 @@ def runtime_guard(session):
             "loaded": engine.load_error is None,
         },
         "policy": session.automatic_recovery.policy, "overlap": float(session.auto_recovery_overlap),
+        **session.run_spec.donor_fields(),
         "gate": worker.memory_gate_mode, "tray_search": worker.tray_search,
         "disappearance_seconds": session.disappearance_seconds, "inference_fps": session.inference_fps,
         "motion": session.data.motion_recorder.parameters,
     }
+    if guard["motion"] != session.run_spec.to_dict()["motion"]:
+        raise ValueError("Checkpoint motion recorder differs from RunSpec")
     if session._tray_core_enabled():
         guard["tray_core_guard"] = True
     if session.static_units is not None:
         guard.update(static_unit_reuse=True, static_reuse_predicate=session.static_units.predicate,
                      static_reuse_heartbeat_interval=session.static_units.heartbeat_interval,
-                     static_reuse_neighbor_margin_px=config.STATIC_REUSE_NEIGHBOR_MARGIN_PX,
+                     static_reuse_neighbor_margin_px=session.static_units.neighbor_margin_px,
                      static_reuse_neighbor_mode=session.static_units.neighbor_mode,
-                     static_reuse_policy_version=3)
+                     static_reuse_policy_version=session.run_spec.static_reuse_policy_version)
     return guard
 
 
@@ -308,6 +332,7 @@ def _write_capsule_payload(folder, source_references, store, state, manifest):
     _backup(store, references / _HISTORY)
     _write_state(folder, state)
     manifest["files"] = _inventory(folder, _tree(folder))
+    manifest[_DIGEST] = _capsule_digest(manifest)
 
 
 def save(session, root, second, guards):
@@ -357,7 +382,7 @@ def save(session, root, second, guards):
     manifest = {"version": FORMAT, "frame": frame, "second": second, "fps": session.source.fps,
                 "start_frame": session.registration_start_frame, "raw_frame": _frame_digest(session.source.frame),
                 "history_cutoff": store.saved_sequence, "policy_cutoff": getattr(recovery, "_seq", 0),
-                "guards": guards}
+                "guards": guards, "run_spec": session.run_spec.to_dict()}
     if os.name == "nt":
         # Windows can deny a directory rename while a descendant file is open.
         destination.mkdir(exist_ok=False)
@@ -378,6 +403,16 @@ def save(session, root, second, guards):
     return destination, manifest
 
 
+def _runtime_behavior(meta):
+    # The tracker guard describes model content, whereas the manifest names the backend.
+    runtime = meta["guards"]["runtime"]
+    flat = flat_behavior({key: value for key, value in runtime.items() if key != "tracker"})
+    # The capture format records these switches only when enabled.
+    flat.setdefault("tray_core_guard", False)
+    flat.setdefault("static_unit_reuse", False)
+    return flat
+
+
 def inspect(root, guards):
     """Reject incompatible or damaged files before loading the trusted state."""
     root = Path(root).resolve()
@@ -386,6 +421,7 @@ def inspect(root, guards):
     if not isinstance(meta, dict) or meta.get("version") != FORMAT:
         raise ValueError("Unsupported offline checkpoint version")
     if (not isinstance(meta.get("guards"), dict) or not isinstance(meta.get("files"), dict)
+            or not isinstance(meta["guards"].get("runtime"), dict)
             or not {"runtime", *guards} <= meta["guards"].keys()
             or not {_DATA, _TENSORS, f"{_REFERENCES}/{_HISTORY}"} <= meta["files"].keys()
             or (meta.get("second") == 0 and SEED_SAMPLE not in meta["files"])
@@ -394,6 +430,15 @@ def inspect(root, guards):
             or type(meta.get("fps")) not in (float, int) or not isfinite(meta["fps"]) or meta["fps"] < 1
             or not isinstance(meta.get("raw_frame"), str) or len(meta["raw_frame"]) != 64):
         raise ValueError("Invalid offline checkpoint manifest")
+    checkpoint_identity(meta)
+    if (_DIGEST in meta or "run_spec" in meta) and meta.get(_DIGEST) != _capsule_digest(meta):
+        raise ValueError("Checkpoint capsule metadata digest mismatch")
+    runtime = _runtime_behavior(meta)
+    if "run_spec" in meta:
+        spec = behavioral_identity(meta)
+        behavioral_identity({**runtime, "run_spec": meta["run_spec"]})
+        if spec.mode != "offline":
+            raise ValueError("Expected an offline checkpoint RunSpec")
     for key, expected in guards.items():
         if meta["guards"].get(key) != expected:
             raise ValueError(f"Offline checkpoint {key} is incompatible")
@@ -407,6 +452,8 @@ def inspect(root, guards):
 
 def restore(session, root, meta, guard):
     """Reopen a private history fork and transplant into fresh loaded models."""
+    if meta.get("run_spec") != session.run_spec.to_dict():
+        raise ValueError("Offline checkpoint RunSpec is incompatible")
     saved_guard = meta["guards"]["runtime"]
     if saved_guard != guard:
         changed = sorted(key for key in saved_guard.keys() | guard.keys() if saved_guard.get(key) != guard.get(key))
@@ -442,9 +489,8 @@ def restore(session, root, meta, guard):
     for image in store._frames.values():
         image.setflags(write=False)
     data.history_store = store
-    _assign(session, state["session"], _SESSION)
+    session.restore_checkpoint(state["session"], state["trays"])
     _assign(worker, state["worker"], _WORKER)
-    _assign(session.trays, state["trays"], ("epoch", "attempts"))
     if session.static_units is not None:
         session.static_units.import_state(state["static_units"])
     if session._tray_core_enabled():
@@ -459,19 +505,20 @@ def restore(session, root, meta, guard):
             raise ValueError("Offline checkpoint recovery journal cutoff mismatch")
         recovery.manifests_pending = True
     worker.executor.submit(_restore_models, worker, recovery, state["models"], previous, folder).result()
-    if (session.registration_start_frame != meta["start_frame"] or worker.tracker.source_frame != meta["frame"]
-            or data.current.prediction_metadata["frame_index"] != meta["frame"]):
-        raise ValueError("Restored checkpoint frame mismatch")
-    worker.tracker_initialized = session.startup_ready = session.playback_started = True
+    session.resume_checkpoint(start_frame=meta["start_frame"], frame=meta["frame"])
     return store
 
 
 # Acceptance reads only portable offline output. It never deserializes checkpoint state.
-def _result(path):
+def _result(path, *, allow_partial=False):
     root = Path(path).resolve()
     manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+    identity = behavioral_identity(manifest)
+    if "run_spec" in manifest and identity.mode != "offline":
+        raise ValueError("Expected an offline RunSpec")
     history = (root / manifest["history"]).resolve()
-    if (manifest.get("version") != 1 or manifest.get("status") not in ("complete", "source_end")
+    statuses = ("complete", "source_end", "partial") if allow_partial else ("complete", "source_end")
+    if (manifest.get("version") != 1 or manifest.get("status") not in statuses
             or not history.is_relative_to(root) or not history.is_file()):
         raise ValueError(f"Invalid or unfinished offline result: {root}")
     return root, manifest, history
@@ -480,8 +527,10 @@ def _result(path):
 def _logical(value):
     if isinstance(value, dict):
         return {key: _logical(item) for key, item in value.items()
-                if key not in ("video", "reference_folder", "accepted_at", "task_submitted_at",
-                               "task_completed_at", "timings_seconds", "inference_seconds")}
+                if key not in ("accepted_at", "task_submitted_at",
+                               "task_completed_at", "timings_seconds", "inference_seconds")
+                and not (key == "video" and value.get("type") == "video" and isinstance(item, str))
+                and not (key == "reference_folder" and "board" in value and "version" in value)}
     if isinstance(value, list):
         return [_logical(item) for item in value]
     return value
@@ -489,9 +538,14 @@ def _logical(value):
 
 def _sample_index(manifest):
     rows = manifest["samples"]
-    grid, fps = manifest["source_grid"], manifest["fps"]
+    grid = manifest.get("source_grid", {"start_frame": manifest["start_frame"], "second_offset": 0})
+    fps = manifest["fps"]
+    if (type(fps) not in (int, float) or not isfinite(fps) or fps < 1
+            or any(type(grid[key]) is not int or grid[key] < 0 for key in ("start_frame", "second_offset"))):
+        raise ValueError("Invalid original sampling grid")
     if (not rows or rows[0]["frame"] != manifest["start_frame"]
-            or any(row["second"] != i or row["frame"] != grid["start_frame"] + floor(
+            or any(type(row["second"]) is not int or type(row["frame"]) is not int
+                   or row["second"] != i or row["frame"] != grid["start_frame"] + floor(
                 (grid["second_offset"] + i) * fps) for i, row in enumerate(rows))):
         raise ValueError("Missing or out-of-order original-grid samples")
     index = {row["frame"]: row["second"] for row in rows}
@@ -501,13 +555,14 @@ def _sample_index(manifest):
 
 
 def _read_sample(root, index, frame):
-    row, bits = read_packed_sample(root / "samples" / f"{index[frame]:06d}.npz")
-    ids, shape = row["ids"], tuple(row["shape"])
-    if (not ids or len(ids) != len(set(ids)) or row["metadata"]["frame_index"] != frame
-            or len(shape) != 3 or shape[0] != len(ids) or any(type(size) is not int or size <= 0 for size in shape)
-            or bits.dtype != np.uint8 or bits.shape != ((int(np.prod(shape)) + 7) // 8,)
-            or not unpack_sample_masks(bits, shape).any()):
-        raise ValueError(f"Missing, empty, or invalid masks at absolute frame {frame} in {root}")
+    path = root / "samples" / f"{index[frame]:06d}.npz"
+    row, bits = read_packed_sample(path)
+    if row.get("metadata", {}).get("frame_index") != frame:
+        raise ValueError(f"Wrong frame for offline mask sample {path}")
+    # np.packbits pads the final byte with zeroes. Padding is not visible mask data.
+    padding = -prod(row["shape"]) % 8
+    if padding and int(bits[-1]) & ((1 << padding) - 1):
+        raise ValueError(f"Nonzero mask padding in {path}")
     return _logical(row), bits
 
 
@@ -515,8 +570,44 @@ def _logical_rows(connection, query, args=()):
     return [(*columns, _logical(json.loads(payload))) for *columns, payload in connection.execute(query, args)]
 
 
-def _logical_history(history, cutoff, end_frame):
-    with closing(sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)) as connection:
+@contextmanager
+def _read_history(history):
+    # Even mode=ro may create or update a WAL shared-memory file. Never touch
+    # a published archive. A nonempty WAL must be read with its main database.
+    wal = history.with_name(history.name + "-wal")
+    if wal.is_file() and wal.stat().st_size:
+        with TemporaryDirectory() as tmp:
+            copy = Path(tmp) / history.name
+            shutil.copyfile(history, copy)
+            shutil.copyfile(wal, copy.with_name(wal.name))
+            with closing(sqlite3.connect(copy)) as connection:
+                yield connection
+    else:
+        with closing(sqlite3.connect(history.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
+            yield connection
+
+
+def _metadata(connection, manifest):
+    schema = connection.execute("PRAGMA user_version").fetchone()[0]
+    if schema != SCHEMA_VERSION:
+        raise ValueError(f"Unsupported offline history schema version {schema}")
+    metadata = {key: json.loads(payload) for key, payload in connection.execute("SELECT key, payload FROM metadata")}
+    metadata.pop("reference_folder", None)
+    source = metadata.get("source", {})
+    if source.get("type") == "video" and isinstance(source.get("video"), str):
+        source.pop("video")
+    if "units" not in metadata:
+        raise ValueError("Missing SQLite metadata.units for schema 2 history")
+    if metadata["units"] != manifest["roster"]:
+        raise ValueError("SQLite metadata.units differs from ordered roster and bindings")
+    if "run_spec" in manifest and metadata.get("motion_parameters") != manifest["run_spec"]["motion"]:
+        raise ValueError("SQLite motion parameters contradict RunSpec")
+    return schema, metadata
+
+
+def _logical_history(history, manifest, end_frame):
+    cutoff = manifest["history_cutoff"]
+    with _read_history(history) as connection:
         connection.execute("BEGIN")
         rows = _logical_rows(connection, """
             SELECT sequence, timestamp_seconds, calibration_version, payload
@@ -537,7 +628,7 @@ def _logical_history(history, cutoff, end_frame):
             FROM motion_events WHERE updated_sequence <= ? ORDER BY event_id
         """, (end_sequence,))
         calibrations = _logical_rows(connection, "SELECT version, payload FROM calibrations ORDER BY version")
-        return observations, units, events, calibrations
+        return observations, units, events, calibrations, _metadata(connection, manifest)
 
 
 def _logical_policy(manifest, frame):
@@ -548,40 +639,141 @@ def _logical_policy(manifest, frame):
     return [_logical(event) for event in policy if event["source_frame_index"] <= frame]
 
 
-def compare(continuous, branch, end_frame):
-    """Compare an intact branch prefix and every sample through an absolute frame."""
-    left, a, a_history = _result(continuous)
-    right, b, b_history = _result(branch)
-    checkpoint = b["resumed_from"]
-    start_frame = checkpoint["frame"]
+def _continuation(parent, branch):
+    """Validate shared inputs and checkpoint provenance without loading any model state."""
+    left, a, _ = parent
+    _, b, _ = branch
+    if "resumed_from" not in b or "source_grid" not in a or "source_grid" not in b:
+        raise ValueError("Missing checkpoint or original grid")
+    checkpoint = checkpoint_identity(b["resumed_from"])
+    second, frame = checkpoint["second"], checkpoint["frame"]
     ai, bi = _sample_index(a), _sample_index(b)
     if (a["video"] != b["video"] or a["fps"] != b["fps"]
             or a["source_grid"]["start_frame"] != b["source_grid"]["start_frame"]
-            or a["source_grid"]["second_offset"] != 0 or b["source_grid"]["second_offset"] != checkpoint["second"]
-            or a.get("recovery_policy") != b.get("recovery_policy")
-            or not any(all(entry[key] == value for key, value in checkpoint.items()) for entry in a["checkpoints"])):
-        raise ValueError("Results do not describe a continuation and its own checkpoint branch")
+            or a["source_grid"]["second_offset"] != 0 or b["source_grid"]["second_offset"] != second
+            or ai.get(frame) != second or bi.get(frame) != 0
+            or any(m["history_cutoff"] < checkpoint["history_cutoff"] for m in (a, b))):
+        raise ValueError("Results disagree on checkpoint video, source grid or history boundary")
+    if a.get("recovery_policy") != b.get("recovery_policy") or behavioral_identity(a) != behavioral_identity(b):
+        raise ValueError("Effective run behavior differs")
+    for key in ("board", "roster"):
+        if a[key] != b[key]:
+            raise ValueError(f"Offline {key} differs")
+    roster = UnitRoster.from_snapshot(a["roster"])
+    for _, manifest, history in (parent, branch):
+        units = history.parent / "units.json"
+        if units.is_file() and json.loads(units.read_text(encoding="utf-8-sig")) != manifest["roster"]:
+            raise ValueError("Saved registration differs from the ordered roster")
+    # Registration references are copied byte-for-byte by checkpoint restore.
+    for obj, uid in roster.bindings.items():
+        original, copied = (item[2].parent / f"object_{obj:03d}" for item in (parent, branch))
+        for name in ("mask.png", "selection.json"):
+            lhs, rhs = original / name, copied / name
+            if not lhs.is_file() or not rhs.is_file() or _digest(lhs) != _digest(rhs):
+                raise ValueError(f"Missing or different registration {name} for object {obj}")
+        selection = json.loads((original / "selection.json").read_text(encoding="utf-8-sig"))
+        if selection.get("object_id") != obj or selection.get("unit_id") != uid or selection.get("mask") != "mask.png":
+            raise ValueError(f"Invalid registration mask identity for object {obj}")
+    # The initialized tracker clears the registration fronts. Per-sample fronts
+    # still participate in comparison, including the seed sample at +0.
+    if ({k: v for k, v in a["rules"].items() if k != "fronts"}
+            != {k: v for k, v in b["rules"].items() if k != "fronts"}):
+        raise ValueError("Static rule inputs differ")
+    matches = [entry for entry in a["checkpoints"] if entry["second"] == second]
+    if len(matches) != 1 or checkpoint_identity(matches[0]) != checkpoint:
+        raise ValueError("Checkpoint boundary or capsule digest mismatch")
+    if "run_spec" in a and _DIGEST not in checkpoint:
+        raise ValueError("Versioned run is missing its checkpoint capsule digest")
+    report = {"capsule_provenance": "matched" if _DIGEST in checkpoint else "legacy_unverified",
+              "payload_inventory": "unverified_unavailable"}
+    path = (left / matches[0]["path"]).resolve()
+    if not path.is_relative_to(left) or path == left:
+        raise ValueError("Checkpoint location outside the parent archive")
+    if path.exists():
+        if not (path / _INDEX).is_file():
+            raise ValueError("Checkpoint directory has no published manifest")
+        meta = inspect(path, {"video": a["video"]})
+        if (checkpoint_identity(meta) != checkpoint or meta["fps"] != a["fps"]
+                or meta["start_frame"] != a["start_frame"] or meta.get("run_spec") != a.get("run_spec")):
+            raise ValueError("Local checkpoint differs from the published identity")
+        if "run_spec" not in meta:
+            runtime = _runtime_behavior(meta)
+            published = flat_behavior(a)
+            for key in runtime.keys() & published.keys():
+                if type(runtime[key]) is not type(published[key]) or runtime[key] != published[key]:
+                    raise ValueError(f"Legacy checkpoint runtime disagrees with {key}")
+        report["payload_inventory"] = "verified"
+    return ai, bi, report
+
+
+def _compare_sample(left, ai, right, bi, frame, evidence):
+    lhs, lhs_bits = _read_sample(left, ai, frame)
+    rhs, rhs_bits = _read_sample(right, bi, frame)
+    if lhs["ids"] != rhs["ids"] or lhs["shape"] != rhs["shape"] or not np.array_equal(lhs_bits, rhs_bits):
+        raise ValueError(f"Ordered object IDs or mask bits differ at absolute frame {frame}")
+    if lhs != rhs:
+        fields = sorted(key for key in lhs.keys() | rhs.keys() if lhs.get(key) != rhs.get(key))
+        raise ValueError(f"Observation, trays, or tracking differ at absolute frame {frame}: {fields}")
+    if not lhs_bits.any():
+        # Identical zeroes can also indicate damage to both archives. A dormant
+        # batch or CL06 withholding must agree with the final aligned SQL rows.
+        recorded = evidence.get(frame)
+        hidden = set(lhs["inactive_ids"]) | set(lhs["unavailable_ids"])
+        if (not recorded or lhs["tracking"].keys() != recorded.keys()
+                or lhs["trays"] or not set(lhs["ids"]) <= hidden
+                or any(state["visibility"] for state in lhs["tracking"].values())
+                or any(visible or corners is not None or status == "available"
+                       for visible, corners, status in recorded.values())):
+            raise ValueError(f"Empty masks contradict tracking or committed geometry at absolute frame {frame}")
+
+
+def _compare_history(parent, branch, end_frame):
+    _, a, a_history = parent
+    _, b, b_history = branch
+    lhs_history = _logical_history(a_history, a, end_frame)
+    rhs_history = _logical_history(b_history, b, end_frame)
+    names = ("observations", "unit history", "motion events", "calibrations", "schema or metadata")
+    for name, lhs, rhs in zip(names, lhs_history, rhs_history):
+        if lhs != rhs:
+            raise ValueError(f"Logical SQLite {name} differ through absolute frame {end_frame}")
+    checkpoint = b["resumed_from"]
+    if sum(row[-1]["frame_index"] <= checkpoint["frame"] for row in lhs_history[0]) != checkpoint["history_cutoff"]:
+        raise ValueError("Checkpoint cutoff disagrees with the committed history prefix")
+    for m in (a, b):
+        policy = [e for e in m.get("recovery_policy_events", []) if e["source_frame_index"] <= checkpoint["frame"]]
+        if [e["seq"] for e in policy] != list(range(1, checkpoint["policy_cutoff"] + 1)):
+            raise ValueError("Checkpoint policy cutoff disagrees with the recovery prefix")
+    # Use the final observation aligned with each source frame. A later gap
+    # can retain older geometry and must not overwrite that frame's evidence.
+    aligned = {seq: entry["frame_index"] for seq, _, _, entry in lhs_history[0]
+               if entry["observation_frame_index"] == entry["frame_index"]}
+    evidence = {}
+    for seq, uid, _, unit in lhs_history[1]:
+        if seq in aligned:
+            evidence.setdefault(aligned[seq], {})[uid] = (
+                unit["visibility"], unit["corners_mm"], unit["position_status"])
+    return len(lhs_history[0]), evidence
+
+
+def compare(continuous, branch, end_frame):
+    """Compare an intact branch prefix and every sample through an absolute frame."""
+    parent, fork = _result(continuous), _result(branch)
+    left, a, _ = parent
+    right, b, _ = fork
+    ai, bi, report = _continuation(parent, fork)
+    start_frame = b["start_frame"]
     wanted = [frame for frame in ai if start_frame <= frame <= end_frame]
     if (len(wanted) < 2 or wanted[0] != start_frame or wanted[-1] != end_frame
             or [frame for frame in bi if frame <= end_frame] != wanted):
         raise ValueError("Missing required absolute source frames in the compared interval")
+    count, evidence = _compare_history(parent, fork, end_frame)
     for frame in wanted:
-        lhs, lhs_bits = _read_sample(left, ai, frame)
-        rhs, rhs_bits = _read_sample(right, bi, frame)
-        if lhs["ids"] != rhs["ids"] or lhs["shape"] != rhs["shape"] or not np.array_equal(lhs_bits, rhs_bits):
-            raise ValueError(f"Ordered object IDs or mask bits differ at absolute frame {frame}")
-        if lhs != rhs:
-            fields = sorted(key for key in lhs.keys() | rhs.keys() if lhs.get(key) != rhs.get(key))
-            raise ValueError(f"Observation, trays, or tracking differ at absolute frame {frame}: {fields}")
-    if _logical_policy(a, end_frame) != _logical_policy(b, end_frame):
+        _compare_sample(left, ai, right, bi, frame, evidence)
+    policy = _logical_policy(b, end_frame)
+    if _logical_policy(a, end_frame) != policy:
         raise ValueError("Logical recovery policy events differ")
-    lhs_history = _logical_history(a_history, a["history_cutoff"], end_frame)
-    rhs_history = _logical_history(b_history, b["history_cutoff"], end_frame)
-    for name, lhs, rhs in zip(("observations", "unit history", "motion events", "calibrations"), lhs_history, rhs_history):
-        if lhs != rhs:
-            raise ValueError(f"Logical SQLite {name} differ through absolute frame {end_frame}")
-    return {"first_frame": start_frame, "last_frame": end_frame, "samples": len(wanted),
-            "history_observations": len(lhs_history[0]), "policy_events": len(_logical_policy(b, end_frame))}
+    return {**report, "first_frame": start_frame, "last_frame": end_frame, "samples": len(wanted),
+            "history_observations": count, "policy_events": len(policy)}
 
 
 def validate_replay(result, video=None, *, require_straddling=False):

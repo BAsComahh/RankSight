@@ -7,7 +7,8 @@ from components.replay import capture_replay_inputs, read_replay_index, read_rep
 
 
 class Replay:
-    def __init__(self, session, *, capture=None):
+    def __init__(self, session, *, capture=None, authorize=None):
+        self._authorize = authorize
         self._session = session
         self._capture = capture
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="replay")
@@ -46,6 +47,11 @@ class Replay:
 
     @command
     def clear(self):
+        if self._session.closed:
+            return CommandReceipt("rejected", "Match is closed.")
+        return self._clear()
+
+    def _clear(self):
         self.epoch += 1
         self.active = False
         for future in (self._index_future, self._scene_future):
@@ -64,26 +70,35 @@ class Replay:
     def open(self):
         if self._session.closed:
             return CommandReceipt("rejected", "Match is closed.")
+        if self._authorize is not None:
+            self._authorize()
+        try:
+            future = self._submit_index()
+        except Exception as error:
+            return CommandReceipt("rejected", str(error) or type(error).__name__)
         self.clear()
-        self.active = True
+        self._index_future = future
         self._boundary_identity = self._identity()
-        return self.refresh()
+        self.active = True
+        return CommandReceipt("pending", request_id=self.epoch)
+
+    def _submit_index(self):
+        inputs = self._capture() if self._capture is not None else capture_replay_inputs(self._session.data)
+        return self._executor.submit(read_replay_index, inputs)
 
     @command
     def refresh(self):
         if not self.active:
             return CommandReceipt("rejected", "No active replay request.")
+        try:
+            future = self._submit_index()
+        except Exception as error:
+            return CommandReceipt("rejected", str(error) or type(error).__name__)
         if self._index_future is not None:
             self._index_future.cancel()
         self.error = ""
-        try:
-            inputs = self._capture() if self._capture is not None else capture_replay_inputs(self._session.data)
-            self._index_future = self._executor.submit(read_replay_index, inputs)
-        except Exception as error:
-            self._index_future = None
-            self.error = str(error) or type(error).__name__
-            self._set_scene(None)
-        return CommandReceipt("rejected" if self.error else "pending", self.error, request_id=self.epoch)
+        self._index_future = future
+        return CommandReceipt("pending", request_id=self.epoch)
 
     @command
     def select(self, index):
@@ -161,6 +176,6 @@ class Replay:
 
     @command
     def close(self):
-        self.clear()
+        self._clear()
         self._executor.shutdown(wait=False, cancel_futures=True)
         return CommandReceipt("accepted")

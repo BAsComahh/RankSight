@@ -75,6 +75,11 @@ def validate_unit_profile(unit, state, name):
             raise ValueError(f"{name}.state.{field} must be boolean or null")
 
 
+def validate_review_flag(value, name):
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"{name}.needs_review must be boolean or null")
+
+
 def validate_scene(scene, *, cancel=None):
     """Return a detached, normalized scene, or None if cancelled."""
     if cancel is not None and cancel.is_set():
@@ -104,6 +109,10 @@ def validate_scene(scene, *, cancel=None):
             return None
         name = unit['unit_id']
         unit['corners_mm'] = _polygon(unit.get('corners_mm'), name + '.corners_mm', rectangle=True)
+        source = unit.setdefault('tray_source', None)
+        if source is not None:
+            _identifier(source, name + '.tray_source')
+        validate_review_flag(unit.setdefault('needs_review', None), name)
         edge = unit.setdefault('front_edge', None)
         if edge is not None and (isinstance(edge, bool) or not isinstance(edge, int) or edge not in range(4)):
             raise ValueError(f"{name}.front_edge must be 0..3 or null")
@@ -133,6 +142,17 @@ def find_unit(scene, unit_id):
 
 def special_rules(unit):
     return {r.strip().casefold() for r in unit['special_rules']}
+
+
+def tray_provenance(units, warnings):
+    provenance = {u['unit_id']: {'tray_source': u.get('tray_source'), 'needs_review': u.get('needs_review')}
+                  for u in units}
+    pending = sorted(uid for uid, row in provenance.items() if row['needs_review'] is True)
+    if pending:
+        message = 'Trays need review: ' + ', '.join(pending)
+        if message not in warnings:
+            warnings.append(message)
+    return provenance
 
 
 def rule_warnings(scene, units):

@@ -1,6 +1,5 @@
 """Owner-thread recovery drafts; inference stays on the shared serial worker."""
 from copy import deepcopy
-from time import perf_counter
 from types import MappingProxyType
 
 from components.tracking.recovery import RecoveryCandidate
@@ -68,18 +67,12 @@ class Recovery:
 
     @command
     def open(self, unit_id=None, *, manual=False):
-        if self._session.calibration.active:
-            raise ValueError("Finish table recalibration before opening recovery.")
-        if (self._session.closed or not self._session.registration_locked or not self._session.worker.tracker_initialized
-                or self._session.model_failed):
-            raise ValueError("Manual recovery requires a registered, running EdgeTAM session.")
-        if self.committing:
-            raise ValueError("Wait for the confirmed recovery to finish.")
+        self._session.commands.require("recover")
         automatic = self._session.automatic_recovery
         if manual:
             self._take_over_manually(unit_id)
-        self.cancel()
-        self._session.presented_frame = None
+        self._cancel()
+        self._session.present(None)
         self.active = True
         if manual:
             return self._report_manual_target(unit_id)
@@ -96,8 +89,10 @@ class Recovery:
 
     @command
     def clear_candidate(self):
-        if self.committing:
-            return CommandReceipt("rejected", self.note)
+        self._session.commands.require("recovery_edit")
+        return self._clear_candidate()
+
+    def _clear_candidate(self):
         self._discard_candidate()
         self.pending_prompt = None
         self._set_preview(None)
@@ -108,7 +103,13 @@ class Recovery:
         return CommandReceipt("accepted")
 
     @command
-    def cancel(self, *, force=False):
+    def cancel(self):
+        if self._session.closed:
+            raise ValueError("Match is closed.")
+        if self.active or self.committing:
+            self._cancel()
+
+    def _cancel(self, *, force=False):
         self.candidate_generation += 1
         self.active = False
         self.review_unit_id = None
@@ -134,7 +135,8 @@ class Recovery:
 
     @command
     def select_unit(self, unit_id):
-        if not self.active or self._session.calibration.active or self.busy or unit_id not in self.labels():
+        self._session.commands.require("recovery_edit")
+        if self.busy or unit_id not in self.labels():
             return CommandReceipt("rejected", self.note)
         switched_manual = self.manual_target not in (None, unit_id)
         if switched_manual:
@@ -142,9 +144,9 @@ class Recovery:
         offered = self._session.automatic_recovery.take_candidate(unit_id)
         if offered is None:
             if switched_manual or self.review_unit_id not in (None, unit_id):
-                return self.clear_candidate()
+                return self._clear_candidate()
             return CommandReceipt("rejected", self.note)
-        self.clear_candidate()
+        self._clear_candidate()
         self._candidate, preview, diagnostics = offered
         self._set_preview(preview)
         self.review_unit_id = unit_id
@@ -155,13 +157,14 @@ class Recovery:
 
     @command
     def reject(self):
-        if (not self.active or self.busy or self.review_unit_id is None or self._preview is None
+        self._session.commands.require("recovery_edit")
+        if (self.busy or self.review_unit_id is None or self._preview is None
                 or self._candidate is None or self._candidate.cancelled.is_set()
                 or not self._preview["prediction"]["masks"][0].any()):
             return CommandReceipt("rejected", self.note)
         if not self._session.automatic_recovery.retry(self.review_unit_id):
             return CommandReceipt("rejected", self.note)
-        self.cancel()
+        self._cancel()
         self._session.mark_changed()
         return CommandReceipt("accepted")
 
@@ -180,28 +183,24 @@ class Recovery:
 
     @command
     def point(self, source_point, positive, reference):
+        self._session.commands.require("recovery_edit")
         if self.busy:
-            self.note = "Wait for the candidate update; playback continues."
-            return CommandReceipt("rejected", self.note)
+            raise ValueError("Wait for the candidate update; playback continues.")
         if self._candidate_is_manual_mask:
-            self.note = "Clear / Retry before adding points to a new candidate."
-            self._session.mark_changed(geometry=False)
-            return CommandReceipt("rejected", self.note)
+            raise ValueError("Clear / Retry before adding points to a new candidate.")
         snapshot = self._sample(reference)
-        if not self.active or snapshot is None:
+        if snapshot is None:
             return CommandReceipt("rejected", self.note)
         point = transform_points(source_point, self._session.data.board.homography["matrix"])
         if self._candidate is None:
             if not positive:
-                self.note = "Start a candidate with a positive point."
-                return CommandReceipt("rejected", self.note)
+                raise ValueError("Start a candidate with a positive point.")
             self._candidate = RecoveryCandidate(self.scope)
             self._candidate_target_revisions = dict(self._session.worker.target_revisions)
             kind = "recovery_seed"
         else:
             if self._preview is None or not self._candidate_current():
-                self.note = "Clear / Retry to create a new candidate."
-                return CommandReceipt("rejected", self.note)
+                raise ValueError("Clear / Retry to create a new candidate.")
             kind = "recovery_point"
         self.pending_prompt = {"kind": kind, "snapshot": snapshot,
                                "point": list(map(float, point)), "positive": bool(positive),
@@ -212,11 +211,9 @@ class Recovery:
 
     @command
     def manual_mask(self, source_corners, reference):
-        if not self.active:
-            return CommandReceipt("rejected", self.note)
+        self._session.commands.require("recovery_edit")
         if self.busy:
-            self.note = "Wait for the candidate update; playback continues."
-            return CommandReceipt("rejected", self.note)
+            raise ValueError("Wait for the candidate update; playback continues.")
         snapshot = self._sample(reference)
         if snapshot is None:
             return CommandReceipt("rejected", self.note)
@@ -238,6 +235,7 @@ class Recovery:
 
     @command
     def bind(self, unit_id, candidate_generation):
+        self._session.commands.require("recovery_edit")
         if candidate_generation != self.candidate_generation or not self._candidate_current():
             raise ValueError("Recovery candidate changed; review the current candidate before confirming.")
         if not self.committing and self._candidate is not None and self._candidate.cancelled.is_set():
@@ -262,7 +260,7 @@ class Recovery:
 
     def _invalidate_candidate(self, note="Candidate is no longer available. Draw a new candidate or cancel."):
         self.pending_binding, self.committing = None, False
-        self.clear_candidate()
+        self._clear_candidate()
         self.note = note
 
     def _reject_pending_binding(self, reason):
@@ -330,14 +328,14 @@ class Recovery:
         if request["kind"] == "recovery_commit":
             self.committing = False
             if error is None and request.get("recovery_applied"):
-                self.cancel()
-                self._session.note = "Unit recovered with its original ID. Facing is unknown."
+                self._cancel()
+                self._session.publish_note("Unit recovered with its original ID. Facing is unknown.")
             elif not candidate.cancelled.is_set():
                 if request.get("recovery_consumed"):
                     if self.review_unit_id is None:
                         self._set_preview(None)
                     else:
-                        self.clear_candidate()
+                        self._clear_candidate()
                     self.note = f"Recovery not applied: {error}. Clear / Retry."
                 elif (candidate.backend is not None and candidate.backend.session is not None
                       and candidate.backend.source_frame == request["metadata"]["frame_index"]
@@ -348,7 +346,7 @@ class Recovery:
                     self._reject_pending_binding(f"the candidate is no longer usable ({error})")
                     return
             else:
-                self.cancel()
+                self._cancel()
         elif self.pending_binding is not None and error is not None:
             self._reject_pending_binding(f"candidate could not reach the matching frame ({error})")
             return
@@ -386,7 +384,7 @@ class Recovery:
             error = ValueError("Confirmed update was invalidated after the backend consumed it.")
         if request["kind"] == "recovery_commit" and consumed:
             object_id = request["recovery_object_id"]
-            session.invalidate_recovery_trays((object_id,))
+            session.invalidate_trays((object_id,))
             method = (request.get("prompt") or {}).get("method", "manual")
             if error is None:
                 try:
@@ -394,13 +392,12 @@ class Recovery:
                 except Exception as failure:
                     error = failure
             if error is not None:
-                session.data.fail_recovery(object_id, session.source.metadata(), method=method, error=error)
+                session.fail_recovery(object_id, method, error)
                 uid = session.data.units.bindings[object_id]
                 if not session.data.tracking[uid].manual_recovery_required:
                     session.automatic_recovery.consumed_error(uid)
             else:
                 session.automatic_recovery.manual_commit_accepted(method)
-            session.last_submitted_frame = max(session.last_submitted_frame, session.worker.tracker.source_frame)
-            session.next_inference_time = perf_counter() + session.inference_interval
+            session.advance_inference_clock(session.worker.tracker.source_frame)
         self.accept(request, prediction, error)
         session.mark_changed()

@@ -8,6 +8,7 @@ from numbers import Real
 from threading import Event
 
 from components.game_rules import ORDERS
+from components.game_rules.scene import tray_provenance
 from components.homography import transform_points
 from components.registration.rule_state import edge_headings
 from .config import MOVE_PARAMETERS
@@ -58,10 +59,20 @@ def _worker(*args, **kwargs):
     return freeze(_query(*args, **kwargs))
 
 
+def _unavailable(scene, mode, ids, reason):
+    warnings = list(dict.fromkeys(scene.get("warnings", ())))
+    units = scene.get("units", ())
+    if mode == "distance":
+        units = [unit for unit in units if unit["unit_id"] in ids]
+    provenance = tray_provenance(units, warnings)
+    return freeze({"status": "unavailable", "reason": str(reason),
+                   "tray_provenance": provenance, "warnings": warnings})
+
+
 def _scene_key(scene):
     """Canonical rule inputs, independent of frame provenance and display fields."""
     unit_fields = ("unit_id", "corners_mm", "front_edge", "height", "side", "speed_in",
-                   "unit_kind", "special_rules", "state", "tray_source")
+                   "unit_kind", "special_rules", "state", "tray_source", "needs_review")
     terrain_fields = ("terrain_id", "polygon_mm", "kind", "height")
     inputs = (scene["ruleset"], scene["board_size_mm"], scene.get("geometry_complete", True),
               scene.get("warnings", ()),
@@ -71,12 +82,13 @@ def _scene_key(scene):
 
 
 class GeometryQueries:
-    def __init__(self, session):
+    def __init__(self, session, *, authorize=None):
+        self._authorize = authorize
         self._session = session
         self._parameters = None
         self.result = self._request = self._future = self._last_key = None
         self.result_request = None
-        self._scope = self._cache = self._pending_scene_key = None
+        self._scope = self._cache = self._pending = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="game-rules")
         self._cancel_event = Event()
         self.epoch = 0
@@ -86,7 +98,7 @@ class GeometryQueries:
         self.epoch += 1
         self._last_key = self.result = None
         self.result_request = None
-        self._cache = self._pending_scene_key = None
+        self._cache = self._pending = None
 
     def result_current(self, view):
         request = self.result_request
@@ -100,11 +112,18 @@ class GeometryQueries:
 
     def query(self, mode, unit_ids, reference, revision, *, facing=None):
         session, data = self._session, self._session.data
+        if session.closed:
+            return CommandReceipt("rejected", "Match is closed.")
         if mode is None:
             self.clear()
             return CommandReceipt("accepted")
+        if self._authorize is not None:
+            try:
+                self._authorize()
+            except ValueError as error:
+                return CommandReceipt("rejected", str(error))
         metadata = data.current.prediction_metadata
-        if (session.closed or metadata is None or not isinstance(reference, FrameRef)
+        if (metadata is None or not isinstance(reference, FrameRef)
                 or type(revision) is not int or revision != data.current.view_revision
                 or type(reference.generation) is not int or reference.generation != session.generation
                 or type(reference.calibration_version) is not int
@@ -173,14 +192,17 @@ class GeometryQueries:
         if self._future is not None and self._future.done():
             future, self._future = self._future, None
             request = self._request
+            pending, self._pending = self._pending, None
             if request["epoch"] == self.epoch and request["generation"] == session.generation:
+                # A later frame may already have replaced the displayed scene.
+                scene_key, submitted_scene = pending
                 try:
                     result = future.result()
                 except Exception as error:
-                    result = freeze({"status": "unavailable", "reason": str(error)})
+                    result = _unavailable(submitted_scene, *scene_key[:2], error)
                 else:
                     if result is not None:
-                        self._cache = self._pending_scene_key, result
+                        self._cache = scene_key, result
                 if result is not None:
                     self.result = result
                     self.result_request = freeze(request)
@@ -199,6 +221,7 @@ class GeometryQueries:
             return changed
         self._last_key = key
         front_edge = None
+        scene = {}
         try:
             scene = view.rules.scene(view.units, prediction, view.board.image_to_plane,
                                       view.board.board_size_mm, metadata,
@@ -211,7 +234,7 @@ class GeometryQueries:
                     raise ValueError(f"No accepted tray geometry is available for {ids[0]}.")
                 front_edge = resolve_facing_edge(observer["corners_mm"], facing, view.board.source_to_plane)
         except ValueError as error:
-            self.result = freeze({"status": "unavailable", "reason": str(error)})
+            self.result = _unavailable(scene, mode, ids, error)
             self.result_request = None
             return True
         self._request = {"epoch": self.epoch, "generation": session.generation,
@@ -222,21 +245,22 @@ class GeometryQueries:
             available = {unit["unit_id"] for unit in scene["units"]}
             missing = [uid for uid in ids if uid in view.units.units and uid not in available]
             if missing:
-                self.result = freeze({"status": "unavailable",
-                                      "reason": f"Cannot measure distance in this frame. No valid tray for {', '.join(missing)}."})
+                reason = f"Cannot measure distance in this frame. No valid tray for {', '.join(missing)}."
+                self.result = _unavailable(scene, mode, ids, reason)
             else:
                 try:
                     self.result = freeze(_query(scene, mode, ids))
                 except Exception as error:
-                    self.result = freeze({"status": "unavailable", "reason": str(error)})
+                    self.result = _unavailable(scene, mode, ids, error)
             self.result_request = freeze(self._request)
             return True
-        self._pending_scene_key = mode, ids, front_edge, _scene_key(scene), signature
-        if self._cache is not None and self._cache[0] == self._pending_scene_key:
+        scene_key = mode, ids, front_edge, _scene_key(scene), signature
+        if self._cache is not None and self._cache[0] == scene_key:
             self.result = self._cache[1]
             self.result_request = freeze(self._request)
             return True
         self._cancel_event = Event()
+        self._pending = scene_key, scene
         self._future = self._executor.submit(_worker, scene, mode, ids, front_edge=front_edge,
                                              cancel=self._cancel_event, move_parameters=move_parameters)
         return True

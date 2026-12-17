@@ -8,7 +8,10 @@ from PIL import Image
 from time import perf_counter
 
 from components.torch_runtime import bind_cuda_device, default_device
-from components.tracking.hf_session import configure_video_session, prune_video_session
+from components.tracking.dependencies import enable_tracking_dependencies
+from components.tracking.hf_session import (
+    configure_video_session, prune_video_session, require_transformers, validate_session,
+)
 
 
 class VideoPredictor:
@@ -27,6 +30,8 @@ class VideoPredictor:
             return
         self.load_progress = ("Preparing model", None, None)
         try:
+            enable_tracking_dependencies()
+            require_transformers()
             import torch
             from transformers import Sam3TrackerVideoModel, Sam3TrackerVideoProcessor
             from .loading import weight_loading_progress
@@ -35,6 +40,7 @@ class VideoPredictor:
                 self.device = default_device()
             self.load_progress = ("Loading processor", None, None)
             self.processor = Sam3TrackerVideoProcessor.from_pretrained(self.model_id, local_files_only=True)
+            validate_session(self.processor.init_video_session())
 
             def report(progress):
                 self.load_progress = progress

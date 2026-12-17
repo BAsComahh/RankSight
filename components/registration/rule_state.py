@@ -47,7 +47,8 @@ def retained_tray(prediction, tracking_map, object_id, unit_id, calibration_vers
         return None
     if corners.shape != (4, 2) or not np.isfinite(corners).all():
         return None
-    tray = {"corners_plane": corners.tolist(), "retained": True}
+    tray = {"corners_plane": corners.tolist(), "retained": True,
+            "tray_source": "retained", "needs_review": last.get("needs_review")}
     for key in ("corners_source", "center_source"):
         value = last.get(key)
         tray[key] = np.asarray(value).tolist() if value is not None else None
@@ -149,7 +150,7 @@ class RuleState:
                 if phase in ("pending", "failed"):
                     warnings.append(f"{unit_id}: facing recovery {phase}; using the previous Estimated front.")
             units.append({"unit_id": unit_id, "object_id": int(object_id), "corners_mm": corners,
-                          "tray_source": "retained" if is_retained else "accepted",
+                          "tray_source": tray.get("tray_source"), "needs_review": tray.get("needs_review"),
                           "front_edge": edge, "height": profile.get("height"), "speed_in": profile.get("speed_in"),
                           "side": profile.get("side"), "unit_kind": profile.get("unit_kind"),
                           "special_rules": deepcopy(profile.get("special_rules", [])),

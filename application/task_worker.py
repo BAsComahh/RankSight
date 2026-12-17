@@ -2,6 +2,11 @@
 
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from copy import deepcopy
+from collections import ChainMap
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, KW_ONLY
+from types import MappingProxyType
+from typing import NamedTuple
 import importlib.metadata
 import hashlib
 import json
@@ -14,9 +19,10 @@ from uuid import uuid4
 
 import numpy as np
 
-from .config import DEFAULT_TRACKER, PROJECT_ROOT, AUTO_RECOVERY_ENABLED
+from .config import PROJECT_ROOT, AUTO_RECOVERY_ENABLED
 from . import config
 from .automatic_recovery import AREA_DIAGNOSTICS
+from .run_spec import _model_identity
 from .diagnostics import gpu_memory_diagnostics, process_memory_mib
 from components.file_io import atomic_write_file
 from components.sam3.video import VideoPredictor
@@ -26,7 +32,6 @@ from components.tracking.recovery import (candidate_overlap_diagnostics, clip_re
                                           evaluate_candidate_overlap)
 from components.torch_runtime import bind_cuda_device
 from components.tracking.hf_session import video_session_diagnostics
-from components.boundary_detection.tray.temporal import TrayStability
 
 
 def default_timing_dir():
@@ -54,29 +59,98 @@ def _recovery_prediction(observation):
     return prediction
 
 
+@dataclass(frozen=True)
+class TaskRequest:
+    """Owner-side inputs. Copy pixel buffers, retain the actual decision and model handles."""
+    kind: str
+    _: KW_ONLY
+    generation: int = 0
+    frame: np.ndarray | None = None
+    raw_frame: np.ndarray | None = None
+    metadata: dict | None = None
+    prediction: dict | None = None
+    prompt: dict | tuple | None = None
+    clicks: list | None = None
+    registration_homography: dict | None = None
+    calibration_token: object = None
+    recovery_candidate: object = None
+    recovery_object_id: int | None = None
+    recovery_unit_id: str | None = None
+    target_revision: int | None = None
+    automatic_request: dict | None = None
+    automatic_candidates: tuple = ()
+    tray_context: dict | None = None
+    previous_trays: dict | None = None
+    tray_ids: tuple | None = None
+    tray_versions: dict | None = None
+    gate_live_memory: bool = False
+    tray_core_references: tuple | None = None
+    frozen_masks: dict | None = None
+    profile_stages: bool = False
+    static_reuse_epochs: dict | None = None
+    static_wake_reasons: dict | None = None
+    static_references: dict | None = None
+
+    def capture(self, worker):
+        values = vars(self).copy()  # asdict would copy candidates, Events and decision locks.
+        for key in ("frame", "raw_frame", "metadata", "tray_versions", "static_reuse_epochs"):
+            if values[key] is not None:
+                values[key] = values[key].copy()
+        values["clicks"] = deepcopy(self.clicks)
+        if self.kind == "click":
+            values["prompt"] = deepcopy(self.prompt)
+        values["registration_homography"] = deepcopy(self.registration_homography)
+        values["automatic_candidates"] = tuple(self.automatic_candidates)
+        values["previous_trays"] = deepcopy({obj: row for obj, row in (self.previous_trays or {}).items()
+                                             if obj not in worker.tray_excluded})
+        values["tray_context"] = deepcopy(worker.tray_context if self.tray_context is None else self.tray_context)
+        if self.kind in ("automatic_recovery", "recovery_commit"):
+            values["prediction"] = deepcopy(self.prediction)
+        if self.kind in ("propagate", "automatic_recovery", "recovery_commit"):
+            dormant = tuple(worker.dormant_snapshot()) if worker.dormant_stop_propagation else ()
+            values["excluded_dormant_object_ids"] = dormant
+            values["excluded_object_ids"] = worker.excluded_snapshot(dormant)
+        values["submitted_at"] = perf_counter()
+        return MappingProxyType(values)
+
+
+class CompletedTask(NamedTuple):
+    request: Mapping
+    prediction: dict | np.ndarray | None
+    error: Exception | None
+
+
 class TaskWorker:
     """One in-flight request; playback never waits for its result."""
 
-    def __init__(self, model_id="facebook/sam3", device=None, *, profile=False, timing_dir=None,
-                 tracker_model=None,
-                 tracker_cache=None, memory_gate_mode="nominal",
-                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO, recovery_policy=None,
-                 dormant_stop_propagation=False, dormant_snapshot=None, excluded_snapshot=None):
-        self.dormant_stop_propagation = dormant_stop_propagation
+    def __init__(self, run_spec, device=None, *, model_id=None, tracker_model=None,
+                 profile=False, timing_dir=None, tracker_cache=None,
+                 profile_stages=False, dormant_snapshot=None, excluded_snapshot=None):
+        recovery_policy = run_spec.recovery_policy
+        self.dormant_stop_propagation = run_spec.dormant_stop_propagation
         self.dormant_snapshot = dormant_snapshot
         self._operator_excluded_snapshot = excluded_snapshot
         self.decision_lock = Lock()
         self.target_revisions = {}
         self.missing_competitor_version = 0
         self.experimental_recovery = recovery_policy is not None
-        self.memory_gate_mode = memory_gate_mode
-        self.auto_recovery_overlap = auto_recovery_overlap
+        self.run_spec = run_spec
+        self.memory_gate_mode = run_spec.memory_gate_mode
+        self.core_policy = run_spec.core_policy
+        fixed = dict(run_spec.fixed)
+        self.usable_bounds = fixed["CL06_MIN_AREA_RATIO"], fixed["CL06_MAX_AREA_RATIO"]
+        self.auto_recovery_overlap = run_spec.auto_recovery_overlap
         profile = profile or timing_dir is not None
-        self.tray_stability = TrayStability(config.TRAY_STABLE_CENTROID_PCT, config.TRAY_STABLE_MIN_MASK_IOU,
-                                            config.TRAY_FAILED_RETRY_SECONDS)
+        self.tray_stability = run_spec.tray_stability
+        model_id = run_spec.model_id if model_id is None else str(model_id)
+        tracker_model = run_spec.tracker_model if tracker_model is None else str(tracker_model)
+        if model_id is None or tracker_model is None:
+            raise ValueError("A local model requires its runtime location")
+        if _model_identity(model_id) != run_spec.model_id or _model_identity(tracker_model) != run_spec.tracker_model:
+            raise ValueError("Model options conflict with RunSpec")
         self.predictor = VideoPredictor(model_id, device, profile=profile)
-        self.tracker = create_tracker(model_id=tracker_model, device=device, cache_dir=tracker_cache)
-        self.tracker_name = DEFAULT_TRACKER
+        self.tracker = create_tracker(run_spec.tracker, model_id=tracker_model, device=device, cache_dir=tracker_cache)
+        self.tracker_name = run_spec.tracker
         self.automatic = None
         self.automatic_progress = None
         self.sam3_shared_weight_bytes = 0
@@ -85,7 +159,7 @@ class TaskWorker:
             from components.tracking.automatic_recovery import AutomaticRecoveryEngine
             self.automatic = AutomaticRecoveryEngine(device)
         self.tracker_initialized = False
-        self.tray_search = "adaptive"
+        self.tray_search = run_spec.tray_search
         self.timing_dir = None
         self._timing_lock = Lock()
         self._next_timing_warning = 0.0
@@ -93,20 +167,24 @@ class TaskWorker:
             self.timing_dir = Path(timing_dir) if timing_dir is not None else default_timing_dir()
             self.timing_dir.mkdir(parents=True, exist_ok=True)
             runtime_cfg = self.tracker.runtime_config()
-            run = {"model": model_id, "tracker": self.tracker_name,
+            run = {**run_spec.manifest_fields(), "profile_stages": profile_stages,
+                   "model": model_id, "tracker": self.tracker_name,
                    "tracker_model": self.tracker.model_id,
                    "requested_device": device, "profile": True, "tray_search": self.tray_search,
-                   "memory_gate_mode": memory_gate_mode,
-                   "auto_recovery_overlap_reject_ratio": self.auto_recovery_overlap,
-                   "tray_stability": vars(self.tray_stability),
+                   "tray_stability": asdict(self.tray_stability),
                    "versions": {name: importlib.metadata.version(name) for name in ("torch", "transformers", "opencv-python")},
                    "model_precision": runtime_cfg["model_precision"],
                    "inference_state_device": runtime_cfg["inference_state_device"]}
             root = PROJECT_ROOT
             run["source_hashes"] = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in (
-                "application/task_worker.py", "components/sam3/video/predictor.py", "components/boundary_detection/tray/detector.py",
+                "application/run_spec.py", "application/task_worker.py", "components/sam3/video/predictor.py",
+                "components/boundary_detection/tray/detector.py",
                 "components/boundary_detection/tray/batch.py", "components/boundary_detection/tray/temporal.py",
                 "components/tracking/recovery.py", "components/tracking/automatic_recovery.py",
+                "application/config.py", "application/tray_core_guard.py", "components/tracking/defaults.py",
+                "components/tracking/tray_core_guard.py", "components/tracking/hf_session.py",
+                "components/tracking/edgetam_session.py", "components/tracking/edgetam_compat.py",
+                "components/tracking/edgetam_checkpoint.py", "components/tracking/dependencies.py",
                 "application/automatic_recovery.py", "components/tracking/edgetam.py")}
             if recovery_policy is not None:
                 run.update(recovery_policy=recovery_policy, recovery_policy_events=[])
@@ -153,11 +231,11 @@ class TaskWorker:
             return self.tracker.load_progress or (f"Preparing {self.tracker_name} memory", None, None)
         return self.predictor.load_progress or self.tracker.load_progress
 
-    def _automatic_recovery(self, request):
+    def _automatic_recovery(self, request, output):
         batch = request["automatic_request"]
-        request["automatic_rows"] = []
-        request["automatic_applied"] = []
-        request["automatic_consumed"] = []
+        output["automatic_rows"] = []
+        output["automatic_applied"] = []
+        output["automatic_consumed"] = []
         try:
             if self.automatic is None:
                 raise ValueError("Automatic recovery is disabled")
@@ -182,7 +260,7 @@ class TaskWorker:
                                           reference_seed_area_provenance="edgetam_registration_current_grid",
                                           area_scale_bounds=(config.AUTO_RECOVERY_MIN_AREA_RATIO, config.AUTO_RECOVERY_MAX_AREA_RATIO))
             rows, masks = found["rows"], found["masks"]
-            request["automatic_rows"] = rows
+            output["automatic_rows"] = rows
             merged_prediction, review_results = _recovery_prediction(initial), {}
             from components.tracking.recovery import RecoveryCandidate
             # Commit raw automatic matches before supplemental ones, then seed reviews.
@@ -236,25 +314,25 @@ class TaskWorker:
                                 if self.missing_competitor_version != batch["missing_competitor_version"]:
                                     raise ValueError("Missing identities changed during the search")
                                 batch["unit_decisions"][uid] = "applying"
-                                request["automatic_consumed"].append(obj)
+                                output["automatic_consumed"].append(obj)
 
-                        protected_ids = normal_set | set(request["automatic_applied"])
+                        protected_ids = normal_set | set(output["automatic_applied"])
                         new_mask = self._merge_recovery_target(
-                            request, merged_prediction, obj, clipped_mask, mark_consumed, protected_ids=protected_ids,
+                            request, output, merged_prediction, obj, clipped_mask, mark_consumed, protected_ids=protected_ids,
                         )
-                        request["automatic_applied"].append(obj)
+                        output["automatic_applied"].append(obj)
                         occupied_units.append((obj, new_mask))
                         occupied |= new_mask
                         row["published_mask_area"] = int(np.count_nonzero(new_mask))
                     else:
                         row["candidate"] = candidate
                 except Exception as error:
-                    if obj in request["automatic_consumed"]:
+                    if obj in output["automatic_consumed"]:
                         row["update_error"] = str(error) or type(error).__name__
                     row["reason"] = f"Recovery requires manual input: {error}"
-            return merged_prediction if request["automatic_applied"] else None
+            return merged_prediction if output["automatic_applied"] else None
         except Exception as error:
-            request["automatic_error"] = str(error)
+            output["automatic_error"] = str(error)
             return None
 
     def diagnostics(self, request=None):
@@ -318,7 +396,7 @@ class TaskWorker:
 
     _MODEL_LIFECYCLE = {"load": _load_models, "prepare": _prepare_initial_frame, "reset": _reset_models}
 
-    def _propagate(self, request):
+    def _propagate(self, request, output):
         if not self.tracker_initialized:
             raise ValueError("Finish the registered-mask handoff before tracking")
         backend = self.tracker
@@ -329,8 +407,13 @@ class TaskWorker:
             options["profile_stages"] = True
         gate_main = self.memory_gate_mode == "cond_only" or request.get("gate_live_memory")
         options["memory_gate_mode"] = self.memory_gate_mode if gate_main else "off"
+        options["memory_area_bounds"] = (self.run_spec.memory_gate_min_area_ratio,
+                                         self.run_spec.memory_gate_max_area_ratio)
+        if request.get("gate_live_memory"):
+            options["tray_core_donor_memory_skip"] = self.run_spec.tray_core_donor_memory_skip
         if request.get("tray_core_references") is not None:
             options["tray_core_references"] = request["tray_core_references"]
+            options["core_policy"] = self.core_policy
         areas = (nominal_pixel_areas(request["tray_context"])
                  if request["metadata"].get("coordinate_space") == "rectified_table_pixels" else {})
         if options.get("memory_gate_mode") in ("nominal", "cond_only"):
@@ -339,15 +422,15 @@ class TaskWorker:
         source_frame = request["metadata"]["frame_index"]
         timed = self.experimental_recovery and self.timing_dir is not None
         if timed:
-            request["attempted_object_ids"] = list(backend.object_ids)
+            output["attempted_object_ids"] = list(backend.object_ids)
             started = perf_counter()
         try:
             prediction = backend.propagate(request["frame"], source_frame=source_frame, **options)
         finally:
             if timed:
-                request["main_propagate_seconds"] = perf_counter() - started
+                output["main_propagate_seconds"] = perf_counter() - started
         if timed:
-            request["active_propagated_object_ids"] = list(prediction.get("decoded_object_ids", prediction["object_ids"]))
+            output["active_propagated_object_ids"] = list(prediction.get("decoded_object_ids", prediction["object_ids"]))
         candidate = request.get("recovery_candidate")
         if candidate is not None:
             if candidate.cancelled.is_set():
@@ -356,10 +439,10 @@ class TaskWorker:
             else:
                 try:
                     self._check_candidate_scope(request, candidate)
-                    request["candidate_result"] = candidate.advance(request["frame"], request["metadata"]["frame_index"])
+                    output["candidate_result"] = candidate.advance(request["frame"], request["metadata"]["frame_index"])
                 except Exception as error:
-                    request["candidate_error"] = _detached_candidate_error(error)
-        request["automatic_updates"] = []
+                    output["candidate_error"] = _detached_candidate_error(error)
+        output["automatic_updates"] = []
         for candidate in request.get("automatic_candidates", ()):
             if candidate.cancelled.is_set():
                 if not self.experimental_recovery:
@@ -370,12 +453,13 @@ class TaskWorker:
                 options = {"enforce_continuity": False} if self.experimental_recovery else {}
                 self._check_candidate_scope(request, candidate)
                 result = candidate.advance(request["frame"], request["metadata"]["frame_index"], **options)
-                request["automatic_updates"].append((candidate, result, None))
+                output["automatic_updates"].append((candidate, result, None))
             except Exception as error:
-                request["automatic_updates"].append((candidate, None, _detached_candidate_error(error)))
-        return usable_propagation(prediction, areas, take_ownership=prediction.pop("_owns_stacked_masks", False))
+                output["automatic_updates"].append((candidate, None, _detached_candidate_error(error)))
+        return usable_propagation(prediction, areas, area_bounds=self.usable_bounds,
+                                  take_ownership=prediction.pop("_owns_stacked_masks", False))
 
-    def _merge_recovery_target(self, request, prediction, obj, mask, on_consumed, *, protected_ids=None):
+    def _merge_recovery_target(self, request, output, prediction, obj, mask, on_consumed, *, protected_ids=None):
         ids, masks = prediction["object_ids"], prediction["masks"]
         if protected_ids is None:
             excluded = set(prediction.get("unavailable_ids", ())) | set(prediction.get("inactive_ids", ()))
@@ -386,8 +470,8 @@ class TaskWorker:
         for other, other_mask in zip(ids, masks):
             if other in allowed:
                 frozen_occupied |= other_mask
-        preserved = request.setdefault("recovery_memory_presence_preserved", {}).setdefault(str(obj), {})
-        applied = set(request.get("automatic_applied", ()))
+        preserved = output.setdefault("recovery_memory_presence_preserved", {}).setdefault(str(obj), {})
+        applied = set(output.get("automatic_applied", ()))
         excluded_rows = set(request["excluded_object_ids"]) - applied
         self.tracker.sync_dormant_objects(excluded_rows)
         waking = obj not in self.tracker.object_ids
@@ -437,7 +521,7 @@ class TaskWorker:
                 self.tracker.sync_dormant_objects(excluded_rows | {obj})
             raise
 
-    def _confirm_recovery(self, request):
+    def _confirm_recovery(self, request, output):
         if self.tracker.source_frame != request["metadata"]["frame_index"] or request.get("prediction") is None:
             raise ValueError("Wait for matching normal-unit observations before confirming recovery")
         candidate = request["recovery_candidate"]
@@ -460,19 +544,19 @@ class TaskWorker:
                 candidate._check()
                 if not self.target_current(request["recovery_unit_id"], request["target_revision"]):
                     raise ValueError("Recovery target changed before confirmation")
-                request["recovery_consumed"] = True
+                output["recovery_consumed"] = True
 
         prediction = _recovery_prediction(observation)
         protected_ids = normal_ids if "normal_ids" in prompt else None
         self._merge_recovery_target(
-            request, prediction, request["recovery_object_id"], mask, mark_consumed, protected_ids=protected_ids,
+            request, output, prediction, request["recovery_object_id"], mask, mark_consumed, protected_ids=protected_ids,
         )
-        request["recovery_applied"] = True
+        output["recovery_applied"] = True
         if not getattr(candidate, "owner_releases", False):
             candidate.release()
         return prediction
 
-    def _run(self, request):
+    def _run(self, request, output):
         started = perf_counter()
         kind = request["kind"]
         bind_cuda_device(self.predictor.device or self.tracker.device)
@@ -483,7 +567,7 @@ class TaskWorker:
                     request["frame"], points, labels, cache_key=self._frame_cache_key(request))
             if operation := self._MODEL_LIFECYCLE.get(kind):
                 operation(self, request)
-                request["runtime_diagnostics"] = self.last_diagnostics = self.diagnostics(request)
+                output["runtime_diagnostics"] = self.last_diagnostics = self.diagnostics(request)
                 return None
             if kind == "replace":
                 old, new = _point_ids(self.prompts), _point_ids(request["clicks"])
@@ -492,14 +576,15 @@ class TaskWorker:
                     request["frame"], request["clicks"], changed_ids=changed,
                     source_frame=request["metadata"]["frame_index"])
                 self.prompts = deepcopy(request["clicks"])
-                for click in request["clicks"]:
-                    click["session_frame"] = self.predictor.index
+                output["click_frames"] = {row["click_id"]: self.predictor.index for row in request["clicks"]}
             elif kind == "click":
                 prompt = request["prompt"]
                 prediction = self.predictor.click(request["frame"], prompt["point"],
                     object_id=prompt["object_id"], positive=prompt["positive"],
                     source_frame=request["metadata"]["frame_index"])
                 self.prompts.append(deepcopy(prompt))
+                if prediction is not None:
+                    output["click_frames"] = {prompt["click_id"]: prediction["frame_idx"]}
             elif kind == "start_tracker":
                 initial = request["prediction"]
                 prediction = self.tracker.initialize(
@@ -515,11 +600,11 @@ class TaskWorker:
                     request["frame"], initial["object_ids"], initial["masks"],
                     source_frame=request["metadata"]["frame_index"], recoverable_ids=initial["recoverable_ids"],
                     registration_order=self.tracker.registration_order)
-                request["new_backend"] = backend
+                output["new_backend"] = backend
             elif kind == "propagate":
-                prediction = self._propagate(request)
+                prediction = self._propagate(request, output)
             elif kind == "automatic_recovery":
-                prediction = self._automatic_recovery(request)
+                prediction = self._automatic_recovery(request, output)
             elif kind in ("recovery_seed", "recovery_seed_mask", "recovery_point", "recovery_advance"):
                 candidate = request["recovery_candidate"]
                 self._check_candidate_scope(request, candidate)
@@ -532,7 +617,7 @@ class TaskWorker:
                     return candidate.correct(request["frame"], request["prompt"]["point"], request["prompt"]["positive"], source_frame)
                 return candidate.advance(request["frame"], source_frame)
             elif kind == "recovery_commit":
-                prediction = self._confirm_recovery(request)
+                prediction = self._confirm_recovery(request, output)
             elif kind == "trays":
                 prediction = {**request["prediction"], "timings_seconds": {}}
             else:
@@ -540,17 +625,18 @@ class TaskWorker:
             self.last_diagnostics = self.diagnostics(request)
             if kind in ("start_tracker", "recalibrate", "automatic_recovery", "recovery_commit") or (
                     kind == "propagate" and prediction is not None and prediction.get("frame_idx", 0) % 30 == 0):
-                request["runtime_diagnostics"] = self.last_diagnostics
+                output["runtime_diagnostics"] = self.last_diagnostics
         except Exception:
-            request["error_traceback"] = traceback.format_exc()
-            request["runtime_diagnostics"] = self.last_diagnostics = self.diagnostics(request)
+            output["error_traceback"] = traceback.format_exc()
+            output["runtime_diagnostics"] = self.last_diagnostics = self.diagnostics(request)
             raise
         if prediction is not None:
             prediction = dict(prediction)
             operation_finished = perf_counter()
             if kind not in ("propagate", "click", "replace"):
                 from .tray_worker import update_trays
-                prediction = update_trays(request, prediction, stability=self.tray_stability,
+                prediction, output["tray_attempts"] = update_trays(
+                    {**request, **output}, prediction, stability=self.tray_stability,
                     previous=request["previous_trays"] if kind == "start_tracker" else None)
             else:
                 prediction.update(trays={}, tray_errors={}, geometry_pending=True)
@@ -591,12 +677,15 @@ class TaskWorker:
                                        "fit_method": row.get("fit_method", row["method"]),
                                        "reuse_check": row.get("reuse_check")}
                                  for key, row in prediction.get("trays", {}).items()})
-            if request["kind"] == "propagate" and "memory_gate" in prediction:
-                record["memory_gate"] = prediction["memory_gate"]
+            if request["kind"] == "propagate":
+                if "memory_gate" in prediction:
+                    record["memory_gate"] = prediction["memory_gate"]
+                if "tray_core_guard" in prediction:
+                    record["tray_core_guard"] = prediction["tray_core_guard"]
                 record["decoded_object_ids"] = prediction.get("decoded_object_ids", prediction["object_ids"])
                 if "static_reuse" in prediction:
                     record["static_reuse"] = prediction["static_reuse"]
-                    record["pending_input_full_fallback"] = prediction["pending_input_full_fallback"]
+                    record["pending_input_full_fallback"] = prediction.get("pending_input_full_fallback")
                     record["static_wake_reasons"] = request["static_wake_reasons"]
                 if "stage_timings" in prediction:
                     record["stage_timings"] = prediction["stage_timings"]
@@ -652,16 +741,17 @@ class TaskWorker:
             except Exception:
                 pass
 
-    def _recorded_run(self, request):
-        started, prediction, error = perf_counter(), None, None
+    def _execute(self, inputs):
+        # Even an exception after a consumed backend write must return its decision evidence.
+        started, output = perf_counter(), {}
+        prediction = error = None
         try:
-            prediction = self._run(request)
-            return prediction
-        except Exception as exception:
-            error = exception
-            raise
-        finally:
-            self._record_timing(request, prediction, error, started=started)
+            prediction = self._run(inputs, output)
+        except Exception as failure:
+            error = failure
+        completed = MappingProxyType({**inputs, **output})
+        self._record_timing(completed, prediction, error, started=started)
+        return CompletedTask(completed, prediction, error)
 
     def target_current(self, unit_id, revision):
         return self.target_revisions.get(unit_id, 0) == revision
@@ -672,51 +762,32 @@ class TaskWorker:
             excluded.update(self.dormant_snapshot() if dormant_ids is None else dormant_ids)
         return excluded
 
-    def submit(self, kind, *, frame=None, metadata=None, prompt=None, generation=0, clicks=None, prediction=None,
-               tray_context=None, raw_frame=None, calibration_token=None, recovery_candidate=None, recovery_object_id=None,
-               recovery_unit_id=None, target_revision=None,
-               automatic_request=None, automatic_candidates=(), previous_trays=None,
-               tray_ids=None, tray_versions=None, gate_live_memory=False,
-               registration_homography=None, tray_core_references=None, frozen_masks=None, profile_stages=False,
-               static_reuse_epochs=None, static_wake_reasons=None, static_references=None):
+    def submit(self, task: TaskRequest):
         if self.busy:
-            raise RuntimeError("A SAM3 request is already in flight")
-        self.request = {"kind": kind, "frame": frame.copy() if frame is not None else None,
-                        "metadata": dict(metadata) if metadata is not None else None,
-                         "registration_homography": deepcopy(registration_homography),
-                        "prompt": prompt, "generation": generation, "clicks": deepcopy(clicks),
-                        "prediction": deepcopy(prediction) if kind in ("automatic_recovery", "recovery_commit") else prediction,
-                        "raw_frame": raw_frame.copy() if raw_frame is not None else None,
-                        "calibration_token": calibration_token,
-                        "recovery_candidate": recovery_candidate, "recovery_object_id": recovery_object_id,
-                        "recovery_unit_id": recovery_unit_id, "target_revision": target_revision,
-                        "automatic_request": automatic_request, "automatic_candidates": tuple(automatic_candidates),
-                        "tray_core_references": tray_core_references, "frozen_masks": frozen_masks,
-                        "profile_stages": profile_stages, "static_reuse_epochs": static_reuse_epochs,
-                        "static_wake_reasons": static_wake_reasons, "static_references": static_references,
-                        "tray_ids": tray_ids, "tray_versions": tray_versions, "gate_live_memory": gate_live_memory,
-                        "previous_trays": deepcopy({obj: tray for obj, tray in (previous_trays or {}).items()
-                                                    if obj not in self.tray_excluded}),
-                        "tray_context": deepcopy(self.tray_context if tray_context is None else tray_context)}
-        if kind in ("propagate", "automatic_recovery", "recovery_commit"):
-            dormant = tuple(self.dormant_snapshot()) if self.dormant_stop_propagation else ()
-            self.request["excluded_dormant_object_ids"] = dormant
-            self.request["excluded_object_ids"] = self.excluded_snapshot(dormant)
-        self.request["submitted_at"] = perf_counter()
-        self.future = self.executor.submit(self._recorded_run if self.timing_dir is not None else self._run, self.request)
+            raise RuntimeError("A model request is already in flight")
+        inputs = task.capture(self)
+        self.future = self.executor.submit(self._execute, inputs)
+        # Only the owner sees this overlay. T16 may retire geometry while propagation runs.
+        self._overrides = {}
+        self.request = ChainMap(self._overrides, inputs)
+
+    def peek(self):
+        """Inspect the serial slot without releasing it, including completed errors."""
+        future = self.future
+        if future is None or not future.done():
+            return None
+        if future.cancelled():
+            return CompletedTask(self.request, None, CancelledError())
+        result = future.result()
+        if self._overrides:
+            return result._replace(request=MappingProxyType({**result.request, **self._overrides}))
+        return result
 
     def poll(self):
-        if self.future is None or not self.future.done():
-            return None
-        future, request = self.future, self.request
-        self.future = self.request = None
-        if future.cancelled():
-            return request, None, CancelledError()
-        # Re-raising here would attach this frame (and its Future) to the error.
-        error = future.exception()
-        if isinstance(error, Exception):
-            return request, None, error
-        return request, future.result(), None
+        result = self.peek()
+        if result is not None:
+            self.future = self.request = self._overrides = None
+        return result
 
     def close(self):
         if self.future is not None:

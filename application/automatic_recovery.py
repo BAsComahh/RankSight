@@ -3,7 +3,6 @@ from copy import deepcopy
 import json
 from pathlib import Path
 from threading import Event
-from time import perf_counter
 
 from . import config
 
@@ -23,16 +22,6 @@ def _search_diagnostics(row):
         "candidate_prompt_area", "published_mask_area",
     ) if key in row})
     return diagnostics
-
-
-def create_automatic_recovery(session, auto_recovery_retry_delays=(), review_candidate_ttl=None, *,
-                              dormant_stop_propagation=False):
-    from .recovery_policy import ExperimentalRecovery, validate_policy
-    delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl,
-                                  dormant_stop_propagation=dormant_stop_propagation)
-    if delays or ttl is not None:
-        return ExperimentalRecovery(session, delays, ttl, dormant_stop_propagation=dormant_stop_propagation)
-    return AutomaticRecovery(session)
 
 
 class AutomaticRecovery:
@@ -300,7 +289,7 @@ class AutomaticRecovery:
                         if (uid := session.data.units.bindings.get(obj)) in revisions
                         and session.worker.target_current(uid, revisions[uid])]
         if consumed_ids:
-            session.invalidate_recovery_trays(consumed_ids)
+            session.invalidate_trays(consumed_ids)
         rows = {row["object_id"]: row for row in request.get("automatic_rows", ())}
         for obj in consumed_ids:
             row = rows.get(obj, {})
@@ -317,14 +306,11 @@ class AutomaticRecovery:
             if request["metadata"].get("calibration_version") == session.data.board.calibration_version:
                 self.fail_consumed(request, obj, failure)
         self.accept(request, error or request.get("automatic_error"))
-        consumed = session.worker.tracker.source_frame
-        if consumed is not None:
-            session.last_submitted_frame = max(session.last_submitted_frame, consumed)
-        session.next_inference_time = perf_counter()
+        session.advance_inference_clock(session.worker.tracker.source_frame, immediate=True)
         if valid:
             unresolved = sum(session.data.tracking.get(uid) is not None and session.data.tracking[uid].status == "failed"
                              for uid in request["automatic_request"]["unit_ids"])
-            session.note = (f"Recovery: {unresolved} unit(s) need human input." if unresolved else
+            session.publish_note(f"Recovery: {unresolved} unit(s) need human input." if unresolved else
                          f"Recovery: {len(request.get('automatic_applied', []))} unit(s) recovered automatically.")
         session.mark_changed()
 
@@ -333,4 +319,4 @@ class AutomaticRecovery:
 
     def fail_consumed(self, request, obj, failure):
         session = self._session
-        session.data.fail_recovery(obj, session.source.metadata(), method="automatic", error=failure)
+        session.fail_recovery(obj, "automatic", failure)

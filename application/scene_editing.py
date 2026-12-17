@@ -7,22 +7,19 @@ from components.game_rules.scene import validate_scene, validate_unit_profile
 from components.tracking.status import UnitTracking, withhold_objects
 
 class SceneEditing:
-    def __init__(self, session, geometry, replay):
+    def __init__(self, session, geometry):
         self._session, self.geometry = session, geometry
         self._data = session.data
-        self._replay = replay
 
-    def changed(self, *, refresh_inputs=True, invalidate_trays=True):
-        if invalidate_trays:
-            self._session.trays.invalidate()
+    def changed(self, *, refresh_inputs=True):
         if refresh_inputs and self._session.registration_locked:
             self._data.record_history(kind="manual_state", source=self._session.source.metadata())
         self._session.mark_changed()
         self.geometry.invalidate()
 
-    def validate(self, reference):
-        self._session.require_registration_idle()
-        if (self._session.closed or reference.generation != self._session.generation or
+    def validate(self, reference, action="registration"):
+        self._session.commands.require(action)
+        if (reference.generation != self._session.generation or
                 reference.calibration_version != self._data.board.calibration_version):
             raise ValueError("Scene edit belongs to an expired session or calibration.")
 
@@ -35,13 +32,11 @@ class SceneEditing:
         self._set_removed(unit_id, reference, removed=False)
 
     def _set_removed(self, unit_id, reference, *, removed):
-        self.validate(reference)
+        self.validate(reference, "roster")
         session, data = self._session, self._data
         worker = session.worker
         request = worker.request or {}
-        if (session.offline_sampling or self._replay.active or not session.registration_locked
-                or not session.playback_started or session.pending_play or session.calibration.active
-                or request.get("kind") == "recalibrate"):
+        if session.offline_sampling or request.get("kind") == "recalibrate":
             raise ValueError("Remove and Restore require an online Live match.")
         obj = data.units.object_for(unit_id)
         if obj is None:
@@ -59,7 +54,7 @@ class SceneEditing:
                 in_flight = (request.get("recovery_object_id") == obj
                              and recovery.owns_candidate(request.get("recovery_candidate")))
                 if in_flight or obj == recovery.pending_binding or unit_id in (recovery.manual_target, recovery.review_unit_id):
-                    recovery.cancel(force=True)
+                    recovery._cancel(force=True)
             data.units.units[unit_id]["attributes"]["removed"] = removed
             state = data.tracking.setdefault(unit_id, UnitTracking())
             state.active = not (removed or profile.get("routed") is True)
@@ -84,16 +79,14 @@ class SceneEditing:
         current.overlay_epoch += 1
         session.invalidate_trays((obj,))
         data.rules.fronts.pop(obj, None)
-        session._geometry_visible = session._visible_geometry_ids()
+        session.refresh_visibility()
         self.geometry.invalidate()
         session.mark_changed()
         data.record_history(kind="manual_state", source=source)
 
     @command
     def update_unit_profile(self, unit_id, values, reference):
-        self.validate(reference)
-        if self._replay.active:
-            raise ValueError("Return to Live before editing a unit profile.")
+        self.validate(reference, "profile")
         unit = self._data.units.units.get(unit_id)
         if unit is None:
             raise ValueError("Unit is no longer registered.")
@@ -103,14 +96,12 @@ class SceneEditing:
         candidate = deepcopy(values)
         validate_unit_profile(candidate, candidate, unit_id)
         unit["attributes"].update({key: candidate[key] for key in values})
-        self.changed(invalidate_trays=False)
+        self.changed()
         return CommandReceipt("accepted")
 
     @command
     def set_front(self, unit_id, source_point, reference):
         self.validate(reference)
-        if self._session.registration_locked:
-            raise ValueError("Initial facing is locked. Reset registration to mark it again.")
         object_id = self._data.units.object_for(unit_id)
         if object_id is None:
             raise ValueError("Unit is no longer bound to a mask.")
@@ -150,6 +141,7 @@ class SceneEditing:
 
     @command
     def terrain_clear_prompt(self):
+        self._session.commands.require("registration")
         self._session.terrain_prompt.clear()
 
     @command
@@ -157,8 +149,6 @@ class SceneEditing:
         self.validate(reference)
         if self._data.board.homography is None or self._data.board.source_to_plane is None:
             raise ValueError("Confirm the table boundary before editing terrain.")
-        if self._session.registration_locked:
-            raise ValueError("Terrain is locked after registration is saved. Reset registration to edit it again.")
         source = np.asarray(source_vertices, dtype=float)
         if source.ndim != 2 or source.shape[1] != 2 or len(source) < 3 or not np.isfinite(source).all():
             raise ValueError("Terrain requires at least three finite source points.")
@@ -180,8 +170,6 @@ class SceneEditing:
         self.validate(reference)
         if self._data.board.homography is None or self._data.board.source_to_plane is None:
             raise ValueError("Confirm the table boundary before editing terrain.")
-        if self._session.registration_locked:
-            raise ValueError("Terrain is locked after registration is saved. Reset registration to edit it again.")
         target = next((item for item in self._data.rules.terrain if item.get("terrain_id") == terrain_id), None)
         if target is None:
             raise ValueError("Terrain is no longer registered.")
@@ -202,8 +190,6 @@ class SceneEditing:
     @command
     def delete_terrain(self, terrain_id, reference):
         self.validate(reference)
-        if self._session.registration_locked:
-            raise ValueError("Terrain is locked after registration is saved. Reset registration to edit it again.")
         index = next((i for i, item in enumerate(self._data.rules.terrain) if item.get("terrain_id") == terrain_id), None)
         if index is None:
             raise ValueError("Terrain is no longer registered.")
@@ -213,11 +199,7 @@ class SceneEditing:
 
     @command
     def undo_terrain(self):
-        self._session.require_registration_idle()
-        if self._session.closed:
-            raise ValueError("Match is closed.")
-        if self._session.registration_locked:
-            raise ValueError("Terrain is locked after registration is saved. Reset registration to edit it again.")
+        self._session.commands.require("registration")
         if self._data.rules.terrain:
             self._data.rules.terrain.pop()
             self.changed(refresh_inputs=False)

@@ -5,18 +5,18 @@ import logging
 import cv2
 import numpy as np
 from PIL import Image
-from application import config
 
 from components.dinov2 import DinoV2Extractor, load_references, rank_candidates
 from components.dinov2.matching import rank_similarities
 from components.registration.references import extract_references
 from components.sam3 import Sam3Segmenter
+from . import defaults
 from .recovery import candidate_overlap_diagnostics, evaluate_candidate_overlap, masks_overlap, validate_overlap_limit
 from .status import within_area_bounds
 
 
 def _check_top_area(row, masks, areas, bounds, provenance):
-    low, high = bounds or (config.AUTO_RECOVERY_MIN_AREA_RATIO, config.AUTO_RECOVERY_MAX_AREA_RATIO)
+    low, high = bounds or (defaults.AUTO_RECOVERY_MIN_AREA_RATIO, defaults.AUTO_RECOVERY_MAX_AREA_RATIO)
     index = row["candidate_id"]
     area = int(np.count_nonzero(masks[index])) if index is not None else None
     seed = (areas or {}).get(row["unit_id"])
