@@ -62,6 +62,8 @@ The screenshot frame at archive +4052 is +52 s in the new screenshot-case runs. 
 
 ## Continue from an original-session checkpoint
 
+Both short-sample arms keep the offline defaults for tray core protection and T16 reuse (both off). Arm C explicitly selects nominal memory gating, overlap 0.20, incremental retries 10/30/60 s, candidate TTL 60 s and dormant stop. Arm 2 uses the same settings with dormant stop disabled. Live enables both tray features by default. `--profile` selects telemetry output. Inspect `run_spec` in the offline manifest, telemetry and checkpoint for the effective behavior.
+
 Use this workflow to carry the actual EdgeTAM memory and recovery state into a short branch. The forward run starts at the original registration frame, 216000. Each completed offset uses the original 1 Hz grid. A single forward run can save several checkpoints. For an initial acceptance run, capture +10, branch through +12, compare through frame 216720, and open the branch in native replay before starting the longer capture.
 
 ```powershell
@@ -98,6 +100,21 @@ The +2300 checkpoint records source frame 354000. Branch sample 0 shows that obs
 
 On Windows, capture reserves the final checkpoint directory and publishes `checkpoint.json` after writing and checksumming the payload. An interrupted save can leave a reserved directory without the final manifest. Inspect that directory for diagnosis and use a fresh output directory for another capture.
 
-The checkpoint carries retained temporal memories and current automatic review offers, including shared offers. Each branch has a private history copy from sequence 1 and can replay completed steps that predate the branch. The compare command checks every expected frame in the inclusive range from the checkpoint to `--end-frame`. It requires nonempty masks and compares object order and mask bits, trays, tracking, policy events and the committed SQLite observation, calibration, unit and motion rows. The logical cutoffs exclude administrative close writes. The replay check decodes the registration image and recorded step images. Add `--require-straddling` for a branch known to complete a movement whose selected screenshot was captured before or at the checkpoint.
+The `capsule_sha256` digest covers canonical checkpoint metadata including source and runtime guards and the payload file inventory. Both the forward checkpoint entry and the branch's `resumed_from` record carry it. Compare reports `capsule_provenance=matched` for matching digests and `legacy_unverified` for older pairs without digests. A one-sided omission or disagreement fails. With the capsule available, comparison also checks the inventory and file hashes and reports `payload_inventory=verified`. A portable result with no local capsule reports `unverified_unavailable`. Loading model state still requires the original compatible build and runtime.
+
+Comparison checks effective settings and legacy fields, board calibration and size, ordered roster, static rules including terrain, SQLite schema and metadata. Local output paths may differ. Tracker initialization can clear the initial fronts, so comparison checks the recorded fronts on each sample.
+
+The checkpoint carries retained temporal memories and current automatic review offers, including shared offers. Each branch has a private history copy from sequence 1 and can replay completed steps that predate the branch. The compare command checks every expected frame in the inclusive range from the checkpoint to `--end-frame`. It checks mask dimensions, object order and packed bits, trays, tracking, policy events and the committed SQLite observation, calibration, unit and motion rows. Dormant propagation may produce a zero-row batch. CL06 may withhold every mask while retaining the object rows. Both are valid when the recorded states agree. The logical cutoffs exclude administrative close writes. The replay check decodes the registration image and recorded step images. Add `--require-straddling` for a branch known to complete a movement whose selected screenshot was captured before or at the checkpoint.
 
 The commands reproduce the historical Arm C settings. Six runtime files differ between the historical 3771744 run and the current build. A successful comparison establishes parity between this build’s uninterrupted and resumed runs. Compare the same absolute frames with the 3771744 archive separately to determine whether the historical issue recurs.
+
+### Rebuild a branch without loading model state
+
+```powershell
+python -m application.offline_rebuild outputs/arm-c-preflight-fork $video outputs/arm-c-rebuilt --prefix-archive outputs/arm-c-preflight
+python -m application.offline_checkpoint replay outputs/arm-c-rebuilt
+```
+
+The Python equivalent is `rebuild_offline_history(branch, video, output, prefix_archive=forward)`. For a nonzero checkpoint, the tool can also locate a verified parent from the recorded origin or sibling archives. An explicit path selects only that archive. The original forward result must contain the required pre-boundary masks and a matching checkpoint and history prefix. A stopped partial forward run can supply a complete committed prefix. Keep the original video and registration references. The rebuild never unpickles tracker state.
+
+The parent supplies masks through the second before the checkpoint. Branch sample 0 supplies the boundary itself. Rejections, last accepted positions and screenshot scores carry across that boundary. Movement IDs follow registration binding order. The new archive retains the local branch timeline and the full rebuilt history. Ordinary results and +0 branches are self-contained.
