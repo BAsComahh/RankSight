@@ -13,6 +13,9 @@ from components.homography import transform_points
 from components.registration.rule_state import edge_headings, effective_tray, inverse_projection
 
 
+HUD_MENU = dict(menuWidth=416, menuHeight=266, arcCx=236, arcCy=133, arcRx=108, arcRy=124)
+
+
 MOVE_ORDERS = (
     ("advance", "Advance"), ("double", "Double"), ("back", "Back"),
     ("sidestep_left", "Sidestep left"), ("sidestep_right", "Sidestep right"),
@@ -218,7 +221,8 @@ class LiveSelection:
         # Prefer actual QML boardSurface dimensions so fixed-pixel card & menu footprints stay exact.
         vw, vh = (self.viewport_size if self.viewport_size is not None
                   else (min(float(width), 1080.0), min(float(height), 620.0)))
-        scale = max(0.25, min(1.0, (vw - 24.0) / 416.0, (vh - 24.0) / 266.0))
+        scale = max(0.25, min(1.0, (vw - 24.0) / HUD_MENU["menuWidth"],
+                              (vh - 24.0) / HUD_MENU["menuHeight"]))
         eff_w = max(1.0, vw / scale)
         eff_h = max(1.0, vh / scale)
         card_px_h = 162.0
@@ -236,9 +240,9 @@ class LiveSelection:
 
         ux, uy = float(arc_anchor[0]), float(arc_anchor[1])
         menu_w = min(0.36, max(0.12, 166.0 / eff_w))
-        menu_right_ext = min(0.38, max(0.14, 180.0 / eff_w))
+        menu_right_ext = min(0.38, max(0.14, (HUD_MENU["menuWidth"] - HUD_MENU["arcCx"]) / eff_w))
         menu_half_h = min(0.42, max(0.16, 126.0 / eff_h))
-        menu_clamp_h = min(0.45, max(0.17, 133.0 / eff_h))
+        menu_clamp_h = min(0.45, max(0.17, HUD_MENU["arcCy"] / eff_h))
         menu_cx = float(np.clip(ux, 0.01, max(0.01, 1.0 - menu_right_ext - 0.01)))
         menu_cy = float(np.clip(uy, menu_clamp_h + 0.01, max(menu_clamp_h + 0.01, 1.0 - menu_clamp_h - 0.01)))
         ax0 = max(0.0, menu_cx + 2.0 / eff_w)
@@ -693,6 +697,23 @@ class LiveSelection:
         if result["observer_retained"] or any(row["retained"] for row in targets):
             metrics.append("occluded")
         view.update(metric=" · ".join(metrics), reason="\n".join(details) or result["reason"])
+
+    def data_key(self, state):
+        """Source ticks alone do not change selection, observed geometry or query results."""
+        query = self.match.geometry
+        selection = None
+        if self.unit_id is not None:
+            obj = self.object_id(state, self.unit_id)
+            unit = state.units.units.get(self.unit_id)
+            selection = (
+                self.unit_id, obj, unit, state.units.types[unit["type_id"]] if unit else None,
+                state.source_ref.generation, state.stage, state.mode, state.board.calibration_version,
+                state.current.view_revision, state.current.geometry_revision, state.current.frame.shape[:2],
+                state.tracking.get(self.unit_id), self.viewport_size, self._picker_epoch, self.facing,
+            )
+        return (selection, self.target_id, self.anchor, self.card_anchor, self.tool, self.order, self.note,
+                query.epoch, id(query.result), id(query.result_request),
+                query.result_request is not None and query.result_current(state))
 
     def data(self, state):
         obj = self.object_id(state, self.unit_id)

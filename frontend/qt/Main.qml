@@ -12,26 +12,53 @@ ApplicationWindow {
     minimumHeight: 640
     visible: true
 
-    property var s: ui.state
-    readonly property bool table: s.stage === "table"
-    readonly property bool live: s.stage === "playback" || s.stage === "recalibrate"
-    readonly property string flowKind: flow.state.kind || "live"
-    readonly property bool terrainMode: !window.table && !window.live && flowKind === "terrain"
-    readonly property bool recoveryRectMode: window.live && flowKind === "recovery" && flow.state.tool === "Rectangle" && !flow.state.busy
-    readonly property bool recoveryQuadMode: window.live && flowKind === "recovery" && flow.state.tool === "Quad" && !flow.state.busy
-    readonly property bool modalOpen: resetDialog.visible || armyFile.visible || registrationFile.visible
-                                      || terrainDialogs.formOpen || workflowControls.offlineSpeedPopupOpen
-    readonly property bool textInputActive: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
-    readonly property bool offlineTimelineKeys: s.offline && window.live && window.flowKind === "live"
-                                                 && !window.modalOpen && !window.textInputActive && !workflowControls.offlineScrubbing
-    readonly property bool tableDimensions: window.table && s.tableMode === "dimensions"
-    readonly property bool liveProfileOpen: window.live && window.flowKind === "live" && Boolean(flow.state.profileOpen)
-    readonly property bool liveUnitsOpen: !s.offline && window.live && window.flowKind === "live" && !flow.state.profileOpen && ui.uncertainty.totalCount > 0
+    readonly property var s: ui.uiState
+    QtObject {
+        id: modes
+        objectName: "windowModes"
+        readonly property bool table: window.s.stage === "table"
+        readonly property bool playbackStage: window.s.stage === "playback" || window.s.stage === "recalibrate"
+        readonly property bool registration: !table && !playbackStage
+        readonly property string kind: flow.state.kind || "live"
+        readonly property bool live: playbackStage && kind === "live"
+        readonly property bool replay: kind === "replay"
+        readonly property bool recovery: kind === "recovery"
+        readonly property bool debug: kind === "debug"
+        readonly property bool recalibrate: kind === "recalibrate"
+        readonly property bool terrain: registration && kind === "terrain"
+        readonly property string drawing: window.s.mode
+        readonly property string recoveryTool: flow.state.tool
+        readonly property bool terrainPrompt: flow.state.terrainTool === "Click prompt"
+        readonly property bool editingUnits: window.s.editable && !terrain
+        readonly property bool replacing: window.s.replacingBound && ["Rectangle", "Quad", "Points"].includes(drawing)
+        readonly property bool canUndo: table ? window.s.tableMode === "manual" && window.s.cornerCount > 0
+                                              : window.s.editable && window.s.undo
+        readonly property bool readyToEdit: window.s.editable && window.s.ready
+        readonly property bool canStart: registration && window.s.ready && !window.s.registrationFinishing
+        readonly property bool canUndoTerrain: window.s.editable && window.s.terrainCount > 0
+        readonly property bool canReset: !table && !window.s.offline
+        readonly property bool canAct: !flow.state.busy
+        readonly property bool recoveryRect: playbackStage && recovery && recoveryTool === "Rectangle" && canAct
+        readonly property bool recoveryQuad: playbackStage && recovery && recoveryTool === "Quad" && canAct
+        readonly property bool liveLayers: !playbackStage || live || recovery || debug
+        readonly property bool offlineTimeline: window.s.offline && live
+        readonly property bool modalOpen: resetDialog.visible || armyFile.visible || registrationFile.visible
+                                          || terrainDialogs.formOpen || workflowControls.offlineSpeedPopupOpen
+        readonly property bool textInput: window.activeFocusItem instanceof TextInput || window.activeFocusItem instanceof TextEdit
+        readonly property bool keys: !modalOpen && !textInput
+        readonly property bool finishKeys: keys && (!terrain || terrainPrompt)
+        readonly property bool offlineKeys: keys && offlineTimeline && !workflowControls.offlineScrubbing
+        readonly property bool queryKeys: keys && live && ui.console.canQuery
+        readonly property bool replayKeys: keys && replay
+    }
+    readonly property bool tableDimensions: modes.table && s.tableMode === "dimensions"
+    readonly property bool liveProfileOpen: modes.live && Boolean(flow.state.profileOpen)
+    readonly property bool liveUnitsOpen: !s.offline && modes.live && !flow.state.profileOpen && ui.uncertainty.totalCount > 0
     readonly property bool liveSideOpen: liveProfileOpen || liveUnitsOpen
     readonly property real liveSideWidth: liveProfileOpen
         ? (window.width < 1000 ? 276 : 304)
         : (window.width < 1000 ? 272 : 300)
-    readonly property bool liveConsoleNeeded: window.live && window.flowKind === "live" && (
+    readonly property bool liveConsoleNeeded: modes.live && (
         ui.console.tool !== "select" || (ui.console.selected && !ui.console.canQuery)
     )
     property var tableWidthDraft: null
@@ -43,8 +70,8 @@ ApplicationWindow {
         }
     }
 
-    readonly property var badgeStyle: Theme.modeStyle(window.table ? "table" : window.terrainMode ? "terrain"
-                                                     : !window.live ? "register" : flowKind)
+    readonly property var badgeStyle: Theme.modeStyle(modes.table ? "table" : modes.terrain ? "terrain"
+                                                     : !modes.playbackStage ? "register" : modes.kind)
 
     title: "RankSight · " + badgeStyle.title
     color: Theme.bgCanvas
@@ -102,7 +129,7 @@ ApplicationWindow {
                 }
 
                 Text {
-                    text: window.live && s.offline && flowKind !== "replay"
+                    text: modes.playbackStage && s.offline && !modes.replay
                           ? "Offline result" : window.badgeStyle.subtitle
                     color: Theme.ink
                     font.family: Theme.fontDisplay
@@ -124,16 +151,16 @@ ApplicationWindow {
                 }
 
                 SegmentedBar {
-                    visible: window.live
-                    selectedKey: window.flowKind
-                    enabled: !flow.state.busy
-                    disabledKey: window.flowKind === "debug" ? "replay" : ""
+                    visible: modes.playbackStage
+                    selectedKey: modes.kind
+                    enabled: modes.canAct
+                    disabledKey: modes.debug ? "replay" : ""
                     segments: [
                         { key: "live", label: s.offline ? "Timeline" : "Live" },
                         { key: "replay", label: s.offline ? "History" : "Replay" }
                     ]
                     onActivated: key => {
-                        if (key === window.flowKind) return
+                        if (key === modes.kind) return
                         if (key === "live") flow.action("cancel")
                         else flow.open("replay")
                     }
@@ -143,19 +170,19 @@ ApplicationWindow {
                     objectName: "loadRegistration"
                     text: "Load registration"
                     variant: "subtle"
-                    visible: !window.live
+                    visible: !modes.playbackStage
                     enabled: !s.locked
                     onClicked: registrationFile.open()
                 }
                 ConsoleButton {
                     text: "Undo"
                     variant: "subtle"
-                    visible: !window.live
-                    enabled: window.table ? s.tableMode === "manual" && s.cornerCount > 0 : s.editable && s.undo
+                    visible: !modes.playbackStage
+                    enabled: modes.canUndo
                     onClicked: ui.undo()
                 }
                 Rectangle {
-                    visible: !window.table
+                    visible: !modes.table
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 22
                     Layout.leftMargin: 4
@@ -166,16 +193,16 @@ ApplicationWindow {
                     objectName: "resetMatch"
                     text: "Reset"
                     variant: "dangerSubtle"
-                    visible: !window.table && !s.offline
-                    tooltipText: window.live ? "End this match and start a new registration" : "Clear drafts and start a new registration"
+                    visible: modes.canReset
+                    tooltipText: modes.playbackStage ? "End this match and start a new registration" : "Clear drafts and start a new registration"
                     onClicked: resetDialog.open()
                 }
                 ConsoleButton {
                     objectName: "saveRegistration"
                     text: s.locked ? "Saved" : "Save"
                     shortcut: s.locked ? "" : "S"
-                    visible: !window.table && !window.live && !s.registrationFinishing
-                    enabled: s.editable && s.ready
+                    visible: modes.registration && !s.registrationFinishing
+                    enabled: modes.readyToEdit
                     onClicked: ui.finish()
                 }
                 ConsoleButton {
@@ -189,8 +216,8 @@ ApplicationWindow {
                     objectName: "startPlayback"
                     text: s.pendingPlay ? "Starting…" : "Start video"
                     primary: true
-                    visible: !window.table && !window.live
-                    enabled: s.ready && !s.registrationFinishing
+                    visible: modes.registration
+                    enabled: modes.canStart
                     onClicked: ui.start()
                 }
             }
@@ -212,7 +239,7 @@ ApplicationWindow {
 
             // Registration toolbar (single compact dark card)
             Rectangle {
-                visible: !window.table && !window.live && !window.terrainMode
+                visible: modes.registration && !modes.terrain
                 Layout.fillWidth: true
                 implicitHeight: regFlow.implicitHeight + 14
                 radius: Theme.radiusLg
@@ -234,7 +261,7 @@ ApplicationWindow {
 
                         SegmentedBar {
                             variant: "registration"
-                            selectedKey: s.mode
+                            selectedKey: modes.drawing
                             enabled: s.editable
                             segments: [{ key: "Points", label: "Points" }, { key: "Assign", label: "Assign" }]
                             onActivated: key => ui.setMode(key)
@@ -245,22 +272,22 @@ ApplicationWindow {
                             shortcut: "N"
                             implicitHeight: 32
                             variant: "subtle"
-                            enabled: s.editable && s.ready
+                            enabled: modes.readyToEdit
                             onClicked: ui.newObject()
                         }
                         ConsoleButton {
                             text: "Rectangle"
                             implicitHeight: 32
-                            active: s.mode === "Rectangle"
-                            enabled: s.editable && s.ready
+                            active: modes.drawing === "Rectangle"
+                            enabled: modes.readyToEdit
                             tooltipText: "Drag with the left mouse button to draw a mask."
                             onClicked: ui.setMode("Rectangle")
                         }
                         ConsoleButton {
                             text: "Four corners"
                             implicitHeight: 32
-                            active: s.mode === "Quad"
-                            enabled: s.editable && s.ready
+                            active: modes.drawing === "Quad"
+                            enabled: modes.readyToEdit
                             tooltipText: "Click four corners to draw a mask."
                             onClicked: ui.setMode("Quad")
                         }
@@ -268,7 +295,7 @@ ApplicationWindow {
                             text: "Front"
                             shortcut: "F"
                             implicitHeight: 32
-                            active: s.mode === "Front"
+                            active: modes.drawing === "Front"
                             enabled: s.canFront
                             onClicked: ui.setMode("Front")
                         }
@@ -289,7 +316,7 @@ ApplicationWindow {
                             text: "Undo terrain"
                             implicitHeight: 32
                             variant: "dangerSubtle"
-                            enabled: s.editable && s.terrainCount > 0
+                            enabled: modes.canUndoTerrain
                             tooltipText: s.terrainCount > 0
                                          ? "Remove the most recently saved terrain polygon"
                                          : "No saved terrain polygons to remove"
@@ -306,17 +333,17 @@ ApplicationWindow {
 
                     Text {
                         visible: window.width >= 1040
-                        color: (s.replacingBound && (s.mode === "Rectangle" || s.mode === "Quad" || s.mode === "Points"))
+                        color: modes.replacing
                                ? Theme.warning : Theme.inkMuted
                         font.pixelSize: Theme.textXs
-                        font.weight: (s.replacingBound && (s.mode === "Rectangle" || s.mode === "Quad" || s.mode === "Points"))
+                        font.weight: modes.replacing
                                      ? Font.DemiBold : Font.Normal
-                        text: s.mode === "Front" ? "Click the front edge of the selected tray."
-                              : s.mode === "Assign" ? "Click a mask to assign type, or click a terrain for Info."
-                              : s.mode === "Rectangle" ? (s.replacingBound
+                        text: modes.drawing === "Front" ? "Click the front edge of the selected tray."
+                              : modes.drawing === "Assign" ? "Click a mask to assign type, or click a terrain for Info."
+                              : modes.drawing === "Rectangle" ? (s.replacingBound
                                     ? "Replacing " + s.selectedLabel + " · Drag to redraw · N for new mask."
                                     : "Drag to draw Mask " + s.selected + " · Ctrl+Z to undo.")
-                              : s.mode === "Quad" ? (s.replacingBound
+                              : modes.drawing === "Quad" ? (s.replacingBound
                                     ? "Replacing " + s.selectedLabel + " · " + s.manualVertices.length + "/4 corners · N for new mask."
                                     : "Mask " + s.selected + " · " + s.manualVertices.length + "/4 corners · Right-click removes vertex.")
                               : s.replacingBound ? "Editing " + s.selectedLabel + " · N starts a new unit."
@@ -327,7 +354,7 @@ ApplicationWindow {
 
             // Registration terrain toolbar
             Rectangle {
-                visible: window.terrainMode
+                visible: modes.terrain
                 Layout.fillWidth: true
                 implicitHeight: regTerrainCol.implicitHeight + 14
                 radius: Theme.radiusLg
@@ -363,14 +390,14 @@ ApplicationWindow {
                                 objectName: "terrainPolygonTool"
                                 text: "Polygon"
                                 implicitHeight: 32
-                                active: flow.state.terrainTool === "Polygon"
+                                active: !modes.terrainPrompt
                                 onClicked: flow.setTerrainTool("Polygon")
                             }
                             ConsoleButton {
                                 objectName: "terrainClickPromptTool"
                                 text: "Click prompt"
                                 implicitHeight: 32
-                                active: flow.state.terrainTool === "Click prompt"
+                                active: modes.terrainPrompt
                                 enabled: flow.state.canUseTerrainSam
                                 tooltipText: flow.state.terrainSamHint
                                 onClicked: flow.setTerrainTool("Click prompt")
@@ -385,7 +412,7 @@ ApplicationWindow {
                                 Text {
                                     id: regTerCntTxt
                                     anchors.centerIn: parent
-                                    text: flow.state.terrainTool === "Polygon" ? "Vertices · " + flow.state.pointCount
+                                    text: !modes.terrainPrompt ? "Vertices · " + flow.state.pointCount
                                           : "Points · " + flow.state.terrainPromptCount
                                     color: Theme.modeTerrain
                                     font.family: Theme.fontMono
@@ -395,7 +422,7 @@ ApplicationWindow {
                             }
                             ConsoleButton {
                                 objectName: "saveTerrainPolygon"
-                                text: flow.state.terrainTool === "Polygon" ? "Save polygon" : "Finish"
+                                text: !modes.terrainPrompt ? "Save polygon" : "Finish"
                                 primary: true
                                 implicitHeight: 32
                                 enabled: flow.state.canFinishTerrain
@@ -405,7 +432,7 @@ ApplicationWindow {
                                 objectName: "clearTerrainPrompt"
                                 text: "Clear"
                                 implicitHeight: 32
-                                visible: flow.state.terrainTool === "Click prompt"
+                                visible: modes.terrainPrompt
                                 enabled: flow.state.terrainPromptCount > 0
                                 onClicked: flow.clearTerrainPrompt()
                             }
@@ -413,7 +440,7 @@ ApplicationWindow {
                                 text: s.terrainCount > 0 ? ("Undo terrain (" + s.terrainCount + ")") : "Undo terrain"
                                 implicitHeight: 32
                                 variant: "dangerSubtle"
-                                enabled: s.editable && s.terrainCount > 0
+                                enabled: modes.canUndoTerrain
                                 tooltipText: s.terrainCount > 0
                                              ? "Remove the most recently saved terrain polygon"
                                              : "No saved terrain polygons to remove"
@@ -442,7 +469,7 @@ ApplicationWindow {
                         wrapMode: Text.WordWrap
                         color: Theme.inkSecondary
                         font.pixelSize: Theme.textXs
-                        text: flow.state.terrainNote + (flow.state.terrainTool === "Polygon" && !flow.state.canUseTerrainSam
+                        text: flow.state.terrainNote + (!modes.terrainPrompt && !flow.state.canUseTerrainSam
                               ? " " + flow.state.terrainSamHint : "")
                     }
                 }
@@ -451,7 +478,8 @@ ApplicationWindow {
             // Live / Auxiliary workflow controls
             WorkflowControls {
                 id: workflowControls
-                visible: window.live
+                capabilities: modes
+                visible: modes.playbackStage
                 uiState: s
             }
 
@@ -474,10 +502,10 @@ ApplicationWindow {
                         color: Theme.bgStage
                         radius: Theme.radiusLg
                         border.width: 1
-                        border.color: (window.terrainMode || (window.live && window.flowKind !== "live")) ? window.badgeStyle.border : Theme.border
+                        border.color: (modes.terrain || (modes.playbackStage && !modes.live)) ? window.badgeStyle.border : Theme.border
                         clip: true
 
-                        readonly property real imgAspect: (s.imageWidth > 0 && s.imageHeight > 0) ? (s.imageWidth / s.imageHeight) : (16.0 / 9.0)
+                        readonly property real imgAspect: (ui.video.imageWidth > 0 && ui.video.imageHeight > 0) ? (ui.video.imageWidth / ui.video.imageHeight) : (16.0 / 9.0)
                         readonly property real innerW: Math.max(1, width - 2)
                         readonly property real innerH: Math.max(1, height - 2)
                         readonly property real natW: Math.min(innerW, innerH * imgAspect)
@@ -498,7 +526,7 @@ ApplicationWindow {
                             y: stageBox.boardY
                             width: stageBox.fitW
                             height: stageBox.fitH
-                            source: "image://match/" + s.imageRevision
+                            source: "image://match/" + ui.video.imageRevision
                             fillMode: Image.PreserveAspectFit
                             smooth: true
                             asynchronous: false
@@ -509,8 +537,8 @@ ApplicationWindow {
                             id: boardOverlay
                             objectName: "boardOverlay"
                             anchors.fill: board
-                            visible: Boolean(s.anyOverlay) && Boolean(s.hasOverlay) && (!window.live || window.flowKind === "live" || window.flowKind === "recovery" || window.flowKind === "debug")
-                            source: "image://match/overlay/" + (s.overlayRevision || 0)
+                            visible: Boolean(s.anyOverlay) && Boolean(ui.overlay.hasOverlay) && modes.liveLayers
+                            source: "image://match/overlay/" + (ui.overlay.overlayRevision || 0)
                             fillMode: Image.PreserveAspectFit
                             smooth: true
                             asynchronous: false
@@ -520,8 +548,8 @@ ApplicationWindow {
                         Image {
                             id: boardInteractive
                             anchors.fill: board
-                            visible: Boolean(s.hasInteractive) && (!window.live || window.flowKind !== "replay")
-                            source: "image://match/interactive/" + (s.interactiveRevision || 0)
+                            visible: Boolean(ui.interactive.hasInteractive) && (!modes.playbackStage || !modes.replay)
+                            source: "image://match/interactive/" + (ui.interactive.interactiveRevision || 0)
                             fillMode: Image.PreserveAspectFit
                             smooth: true
                             asynchronous: false
@@ -534,8 +562,8 @@ ApplicationWindow {
                             width: board.paintedWidth
                             height: board.paintedHeight
                             anchors.centerIn: board
-                            readonly property real scaleX: width / s.imageWidth
-                            readonly property real scaleY: height / s.imageHeight
+                            readonly property real scaleX: width / ui.video.imageWidth
+                            readonly property real scaleY: height / ui.video.imageHeight
                             function imageRevision() { return Number(board.source.toString().split("/").pop()) }
                             onWidthChanged: if (width > 0 && height > 0) ui.setViewportSize(width, height)
                             onHeightChanged: if (width > 0 && height > 0) ui.setViewportSize(width, height)
@@ -543,7 +571,7 @@ ApplicationWindow {
 
                             HoverHandler {
                                 id: moveHover
-                                enabled: window.live && window.flowKind === "live" && ui.console.tool === "move"
+                                enabled: modes.live && ui.console.tool === "move"
                                          && ui.console.query.status === "estimated"
                                 onPointChanged: if (hovered && enabled)
                                     ui.hoverMove(point.position.x / surface.scaleX, point.position.y / surface.scaleY)
@@ -575,15 +603,15 @@ ApplicationWindow {
                                 readonly property real dragY: Math.max(0, Math.min(height, mouseY))
                                 anchors.fill: parent
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                enabled: board.status === Image.Ready && window.flowKind !== "debug"
-                                         && (window.live || !s.locked || window.table)
-                                cursorShape: (window.live && window.flowKind === "recovery") ? Qt.CrossCursor
-                                             : window.live ? Qt.PointingHandCursor
-                                             : (window.table || window.terrainMode || s.mode !== "Assign") ? Qt.CrossCursor : Qt.PointingHandCursor
+                                enabled: board.status === Image.Ready && !modes.debug
+                                         && (modes.playbackStage || !s.locked || modes.table)
+                                cursorShape: (modes.playbackStage && modes.recovery) ? Qt.CrossCursor
+                                             : modes.playbackStage ? Qt.PointingHandCursor
+                                             : (modes.table || modes.terrain || modes.drawing !== "Assign") ? Qt.CrossCursor : Qt.PointingHandCursor
                                 onPressed: mouse => {
                                     surface.forceActiveFocus()
-                                    const regRect = s.editable && !window.terrainMode && s.mode === "Rectangle"
-                                    rectForRecovery = window.recoveryRectMode
+                                    const regRect = modes.editingUnits && modes.drawing === "Rectangle"
+                                    rectForRecovery = modes.recoveryRect
                                     rectGesture = (regRect || rectForRecovery) && mouse.button === Qt.LeftButton
                                     skipNextClick = false
                                     startX = mouse.x
@@ -619,12 +647,13 @@ ApplicationWindow {
                                     }
                                     skipNextClick = false
                                     ui.click(mouse.x / surface.scaleX, mouse.y / surface.scaleY,
-                                             mouse.button === Qt.LeftButton, surface.imageRevision())
+                                             mouse.button === Qt.LeftButton, surface.imageRevision(),
+                                             s.editable && modes.drawing === "Assign" ? boardBadges.hitIndex(mouse.x, mouse.y, false) : -1)
                                 }
 
                                 Rectangle {
                                     objectName: "manualRectPreview"
-                                    visible: ((s.editable && !window.terrainMode && s.mode === "Rectangle") || window.recoveryRectMode)
+                                    visible: ((modes.editingUnits && modes.drawing === "Rectangle") || modes.recoveryRect)
                                              && boardPointer.rectGesture && (boardPointer.pressedButtons & Qt.LeftButton) !== 0
                                     x: Math.min(boardPointer.startX, boardPointer.dragX)
                                     y: Math.min(boardPointer.startY, boardPointer.dragY)
@@ -640,8 +669,8 @@ ApplicationWindow {
                             }
 
                             Repeater {
-                                model: (s.editable && !window.terrainMode && s.mode === "Quad") ? s.manualVertices
-                                     : window.recoveryQuadMode ? (flow.state.quadVertices || [])
+                                model: (modes.editingUnits && modes.drawing === "Quad") ? s.manualVertices
+                                     : modes.recoveryQuad ? (flow.state.quadVertices || [])
                                      : []
                                 Rectangle {
                                     required property var modelData
@@ -650,7 +679,7 @@ ApplicationWindow {
                                     width: 9
                                     height: 9
                                     radius: width / 2
-                                    color: window.recoveryQuadMode ? Theme.warning : Theme.selection
+                                    color: modes.recoveryQuad ? Theme.warning : Theme.selection
                                     border.color: Theme.bgTrack
                                     z: 2
                                 }
@@ -659,7 +688,7 @@ ApplicationWindow {
                             DropArea {
                                 anchors.fill: parent
                                 keys: ["unit-recovery"]
-                                enabled: flow.state.kind === "recovery"
+                                enabled: modes.recovery
                                 onEntered: drag => flow.hoverRecovery(drag.x / surface.scaleX, drag.y / surface.scaleY)
                                 onPositionChanged: drag => flow.hoverRecovery(drag.x / surface.scaleX, drag.y / surface.scaleY)
                                 onExited: flow.clearRecoveryHover()
@@ -672,28 +701,33 @@ ApplicationWindow {
                             DropArea {
                                 anchors.fill: parent
                                 keys: ["unit-type"]
-                                enabled: s.editable && !window.terrainMode && board.status === Image.Ready
-                                onEntered: drag => ui.hoverType(drag.x / surface.scaleX, drag.y / surface.scaleY, surface.imageRevision())
-                                onPositionChanged: drag => ui.hoverType(drag.x / surface.scaleX, drag.y / surface.scaleY, surface.imageRevision())
+                                enabled: modes.editingUnits && board.status === Image.Ready
+                                function hoverTypeAt(x, y) {
+                                    ui.hoverType(x / surface.scaleX, y / surface.scaleY, surface.imageRevision(),
+                                                 boardBadges.hitIndex(x, y, true))
+                                }
+                                onEntered: drag => hoverTypeAt(drag.x, drag.y)
+                                onPositionChanged: drag => hoverTypeAt(drag.x, drag.y)
                                 onExited: ui.clearHover()
                                 onDropped: drop => {
                                     ui.dropType(drop.source.typeId, drop.x / surface.scaleX, drop.y / surface.scaleY,
-                                                surface.imageRevision(), drop.source.entryId)
+                                                surface.imageRevision(), drop.source.entryId, boardBadges.hitIndex(drop.x, drop.y, true))
                                     drop.acceptProposedAction()
                                 }
                             }
 
                             // Crisp vector rounded-pill unit & terrain badges (never intercept clicks)
                             BoardBadges {
+                                id: boardBadges
                                 objectName: "boardBadges"
                                 anchors.fill: parent
                                 z: 1
-                                visible: Boolean(s.labels) && !window.table && (!window.live || window.flowKind === "live" || window.flowKind === "recovery" || window.flowKind === "debug" || window.flowKind === "replay")
+                                visible: Boolean(s.labels) && !modes.table && (modes.liveLayers || modes.replay)
                                 badges: ui.badges
                                 hoverObjectId: s.editable ? (s.hoverObjectId || -1) : -1
-                                selectedUnitId: window.live && window.flowKind === "live" ? (ui.console.unitId || "") : ""
-                                targetUnitId: window.live && window.flowKind === "live" ? (ui.console.targetId || "") : ""
-                                selectedTerrainId: (!window.table && !window.live) ? (flow.state.selectedTerrainId || "") : ""
+                                selectedUnitId: modes.live ? (ui.console.unitId || "") : ""
+                                targetUnitId: modes.live ? (ui.console.targetId || "") : ""
+                                selectedTerrainId: modes.registration ? (flow.state.selectedTerrainId || "") : ""
                             }
                         }
 
@@ -701,7 +735,7 @@ ApplicationWindow {
                             id: terrainHud
                             objectName: "terrainHud"
                             anchors.fill: parent
-                            visible: s.terrain && !window.table && !window.live && !window.terrainMode && Boolean(flow.state.selectedTerrainId)
+                            visible: s.terrain && modes.registration && !modes.terrain && Boolean(flow.state.selectedTerrainId)
                             terrainData: flow.state.selectedTerrain || ({})
                             centerX: flow.state.terrainCenterX !== undefined ? flow.state.terrainCenterX : 0.5
                             centerY: flow.state.terrainCenterY !== undefined ? flow.state.terrainCenterY : 0.5
@@ -720,7 +754,7 @@ ApplicationWindow {
                             anchors.bottom: parent.bottom
                             anchors.right: parent.right
                             anchors.rightMargin: stageBox.sideReserve
-                            visible: window.live && window.flowKind === "live" && ui.console.selected
+                            visible: modes.live && ui.console.selected
                             viewData: ui.console
                             z: 2
                             imageRect: Qt.rect(surface.x, surface.y, surface.width, surface.height)
@@ -732,7 +766,7 @@ ApplicationWindow {
                             anchors.bottom: parent.bottom
                             anchors.right: parent.right
                             anchors.rightMargin: stageBox.sideReserve
-                            visible: window.live && window.flowKind === "live" && ui.console.query.showDistance
+                            visible: modes.live && ui.console.query.showDistance
                             query: ui.console.query
                             z: 3
                             imageRect: Qt.rect(surface.x, surface.y, surface.width, surface.height)
@@ -785,7 +819,7 @@ ApplicationWindow {
 
                     // Table setup card
                     Rectangle {
-                        visible: window.table
+                        visible: modes.table
                         Layout.fillWidth: true
                         implicitHeight: tableCardCol.implicitHeight + 24
                         radius: Theme.radiusLg
@@ -911,7 +945,7 @@ ApplicationWindow {
                 }
 
                 CatalogPanel {
-                    visible: !window.table && !window.live && !window.terrainMode && !Boolean(flow.state.terrainInfoOpen)
+                    visible: modes.registration && !modes.terrain && !Boolean(flow.state.terrainInfoOpen)
                     Layout.preferredWidth: 300
                     Layout.fillHeight: true
                     state: s
@@ -922,14 +956,14 @@ ApplicationWindow {
                 TerrainPanel {
                     id: terrainPanel
                     objectName: "terrainPanel"
-                    visible: !window.table && !window.live && (window.terrainMode || Boolean(flow.state.terrainInfoOpen))
-                    drawMode: window.terrainMode
+                    visible: modes.registration && (modes.terrain || Boolean(flow.state.terrainInfoOpen))
+                    drawMode: modes.terrain
                     Layout.preferredWidth: 300
                     Layout.fillHeight: true
                 }
 
                 RecoveryPanel {
-                    visible: window.live && window.flowKind === "recovery"
+                    visible: modes.playbackStage && modes.recovery
                     Layout.preferredWidth: 270
                     Layout.fillHeight: true
                 }
@@ -988,30 +1022,30 @@ ApplicationWindow {
                         Layout.preferredWidth: 120
                     }
                     Text {
-                        visible: (s.note || "").length > 0
+                        visible: (ui.telemetry.note || "").length > 0
                         text: "·"
                         color: Theme.inkMuted
                         font.pixelSize: Theme.textXs
                     }
                     Text {
                         objectName: "statusNote"
-                        visible: (s.note || "").length > 0
-                        text: s.note
-                        color: s.noticeError ? Theme.warning : Theme.inkSecondary
+                        visible: (ui.telemetry.note || "").length > 0
+                        text: ui.telemetry.note
+                        color: ui.telemetry.noticeError ? Theme.warning : Theme.inkSecondary
                         font.pixelSize: Theme.textXs
-                        font.weight: s.noticeError ? Font.DemiBold : Font.Normal
+                        font.weight: ui.telemetry.noticeError ? Font.DemiBold : Font.Normal
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                         ToolTip.visible: noteHover.containsMouse && truncated
-                        ToolTip.text: s.note
+                        ToolTip.text: ui.telemetry.note
                         MouseArea { id: noteHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                     }
                     Item {
-                        visible: (s.note || "").length === 0
+                        visible: (ui.telemetry.note || "").length === 0
                         Layout.fillWidth: true
                     }
                     RowLayout {
-                        visible: window.live && window.flowKind === "live" && ui.console.selected && !window.liveConsoleNeeded
+                        visible: modes.live && ui.console.selected && !window.liveConsoleNeeded
                         spacing: 6
                         Rectangle {
                             width: 6; height: 6; radius: 3
@@ -1037,7 +1071,7 @@ ApplicationWindow {
                         }
                     }
                     Text {
-                        text: "Src " + s.sourceTime + "s · Mask " + s.observationTime + "s · Geom " + s.geometryTime + "s"
+                        text: "Src " + ui.telemetry.sourceTime + "s · Mask " + ui.telemetry.observationTime + "s · Geom " + ui.telemetry.geometryTime + "s"
                         color: Theme.inkMuted
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.textXs
@@ -1046,8 +1080,8 @@ ApplicationWindow {
 
                 Text {
                     Layout.fillWidth: true
-                    visible: s.historyWarning.length > 0
-                    text: s.historyWarning
+                    visible: ui.telemetry.historyWarning.length > 0
+                    text: ui.telemetry.historyWarning
                     color: Theme.modeRecovery
                     font.pixelSize: Theme.textXs
                     font.weight: Font.DemiBold
@@ -1107,62 +1141,60 @@ ApplicationWindow {
     TerrainDialogs {
         id: terrainDialogs
     }
-    Shortcut { sequences: [StandardKey.Undo]; enabled: !window.live && !s.registrationFinishing && !window.modalOpen && !window.textInputActive; onActivated: ui.undo() }
-    Shortcut { sequence: "N"; enabled: s.editable && !window.terrainMode && !window.modalOpen && !window.textInputActive; onActivated: ui.newObject() }
-    Shortcut { sequence: "F"; enabled: s.canFront && !window.terrainMode && !window.modalOpen && !window.textInputActive; onActivated: ui.setMode("Front") }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: !modes.playbackStage && !s.registrationFinishing && modes.keys; onActivated: ui.undo() }
+    Shortcut { sequence: "N"; enabled: modes.editingUnits && modes.keys; onActivated: ui.newObject() }
+    Shortcut { sequence: "F"; enabled: s.canFront && !modes.terrain && modes.keys; onActivated: ui.setMode("Front") }
     Shortcut {
         sequence: "S"
-        enabled: s.editable && s.ready && (!window.terrainMode || flow.state.terrainTool === "Click prompt")
-                 && !window.modalOpen && !window.textInputActive
+        enabled: modes.readyToEdit && modes.finishKeys
         onActivated: ui.finish()
     }
     Shortcut {
         sequence: "Space"
-        enabled: s.ready && !s.registrationFinishing && !window.table && !window.live && (!window.terrainMode || flow.state.terrainTool === "Click prompt")
-                 && !window.modalOpen && !window.textInputActive
+        enabled: modes.canStart && modes.finishKeys
         onActivated: ui.start()
     }
-    Shortcut { sequence: "Tab"; enabled: s.editable && !window.terrainMode && !window.modalOpen
-                 && (!window.activeFocusItem || window.activeFocusItem === window.contentItem || window.activeFocusItem === surface); onActivated: ui.setMode(s.mode === "Assign" ? "Points" : "Assign") }
+    Shortcut { sequence: "Tab"; enabled: modes.editingUnits && !modes.modalOpen
+                 && (!window.activeFocusItem || window.activeFocusItem === window.contentItem || window.activeFocusItem === surface); onActivated: ui.setMode(modes.drawing === "Assign" ? "Points" : "Assign") }
     Shortcut {
         sequence: "R"
         autoRepeat: false
-        enabled: !window.table && !s.offline && !window.modalOpen && !window.textInputActive
+        enabled: modes.canReset && modes.keys
         onActivated: resetDialog.open()
     }
     Shortcut {
         sequence: "T"
         autoRepeat: false
-        enabled: !window.table && !window.modalOpen && !window.textInputActive
+        enabled: !modes.table && modes.keys
         onActivated: ui.setOverlay("trays", !s.trays)
     }
-    Shortcut { sequence: "O"; enabled: !window.table && !window.modalOpen && !window.textInputActive; onActivated: ui.toggleAllOverlays() }
+    Shortcut { sequence: "O"; enabled: !modes.table && modes.keys; onActivated: ui.toggleAllOverlays() }
     Shortcut {
         sequence: "Escape"
-        enabled: (window.terrainMode || s.registrationFinishing) && !window.modalOpen && !window.textInputActive
+        enabled: (modes.terrain || s.registrationFinishing) && modes.keys
         onActivated: flow.action("cancel")
     }
     Shortcut {
         sequences: ["Return", "Enter"]
-        enabled: window.terrainMode && flow.state.terrainTool === "Click prompt" && flow.state.canFinishTerrain
-                 && !window.modalOpen && !window.textInputActive
+        enabled: modes.terrain && modes.terrainPrompt && flow.state.canFinishTerrain
+                 && modes.keys
         onActivated: flow.finishTerrain()
     }
     Shortcut {
         sequence: "Escape"
-        enabled: !window.table && !window.live && !window.terrainMode && !window.modalOpen && !window.textInputActive
+        enabled: modes.registration && !modes.terrain && !s.registrationFinishing && modes.keys
                  && (Boolean(flow.state.terrainInfoOpen) || Boolean(flow.state.selectedTerrainId))
         onActivated: flow.state.terrainInfoOpen ? flow.closeTerrainInfo() : flow.clearTerrainSelection()
     }
-    Shortcut { sequence: "D"; enabled: window.live && window.flowKind === "live" && ui.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("distance") }
-    Shortcut { sequence: "L"; enabled: !s.offline && window.live && window.flowKind === "live" && ui.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("los") }
-    Shortcut { sequence: "V"; enabled: !s.offline && window.live && window.flowKind === "live" && ui.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("move") }
-    Shortcut { sequences: ["Left", "A"]; enabled: window.flowKind === "replay" && !window.modalOpen && !window.textInputActive; onActivated: flow.action("previous") }
-    Shortcut { sequences: ["Right", "D"]; enabled: window.flowKind === "replay" && !window.modalOpen && !window.textInputActive; onActivated: flow.action("next") }
-    Shortcut { sequences: [StandardKey.Undo]; enabled: window.recoveryQuadMode && !window.modalOpen && !window.textInputActive; onActivated: flow.undoRecoveryVertex() }
+    Shortcut { sequence: "D"; enabled: modes.queryKeys; onActivated: ui.liveTool("distance") }
+    Shortcut { sequence: "L"; enabled: !s.offline && modes.queryKeys; onActivated: ui.liveTool("los") }
+    Shortcut { sequence: "V"; enabled: !s.offline && modes.queryKeys; onActivated: ui.liveTool("move") }
+    Shortcut { sequences: ["Left", "A"]; enabled: modes.replayKeys; onActivated: flow.action("previous") }
+    Shortcut { sequences: ["Right", "D"]; enabled: modes.replayKeys; onActivated: flow.action("next") }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: modes.recoveryQuad && modes.keys; onActivated: flow.undoRecoveryVertex() }
     Shortcut {
         sequence: "Escape"
-        enabled: window.live && !window.modalOpen && !window.textInputActive && !liveConsole.detailsOpen
+        enabled: modes.playbackStage && modes.keys && !liveConsole.detailsOpen
         onActivated: {
             if (flow.state.profileOpen)
                 flow.closeProfile()
@@ -1170,9 +1202,9 @@ ApplicationWindow {
                 ui.escapeLive()
         }
     }
-    Shortcut { sequences: ["Q", "Space"]; enabled: !s.offline && window.live && window.flowKind === "live" && !window.modalOpen && !window.textInputActive; onActivated: ui.clearSelection() }
-    Shortcut { sequence: "Space"; enabled: window.offlineTimelineKeys; onActivated: ui.toggleOfflinePlayback() }
-    Shortcut { sequence: "Left"; enabled: window.offlineTimelineKeys; onActivated: ui.stepOffline(-5.0) }
-    Shortcut { sequence: "Right"; enabled: window.offlineTimelineKeys; onActivated: ui.stepOffline(5.0) }
-    Shortcut { sequence: "Q"; enabled: window.offlineTimelineKeys; onActivated: ui.clearSelection() }
+    Shortcut { sequences: ["Q", "Space"]; enabled: !s.offline && modes.live && modes.keys; onActivated: ui.clearSelection() }
+    Shortcut { sequence: "Space"; enabled: modes.offlineKeys; onActivated: ui.toggleOfflinePlayback() }
+    Shortcut { sequence: "Left"; enabled: modes.offlineKeys; onActivated: ui.stepOffline(-5.0) }
+    Shortcut { sequence: "Right"; enabled: modes.offlineKeys; onActivated: ui.stepOffline(5.0) }
+    Shortcut { sequence: "Q"; enabled: modes.offlineKeys; onActivated: ui.clearSelection() }
 }

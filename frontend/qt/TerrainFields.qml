@@ -21,7 +21,7 @@ ColumnLayout {
     }
 
     function values() {
-        return { label: terrainLabel, kind: terrainKind, height: obstacle ? "1" : terrainHeight }
+        return { label: terrainLabel, kind: terrainKind, height: obstacle ? ui.obstacleHeight : terrainHeight }
     }
 
     component FieldLabel: Label {
@@ -61,8 +61,8 @@ ColumnLayout {
                 const wasObstacle = fields.obstacle
                 fields.terrainKind = fields.kinds[index]
                 if (fields.editing && fields.obstacle)
-                    fields.terrainHeight = "1"
-                else if (fields.editing && wasObstacle && fields.terrainHeight === "1")
+                    fields.terrainHeight = ui.obstacleHeight
+                else if (fields.editing && wasObstacle && fields.terrainHeight === ui.obstacleHeight)
                     fields.terrainHeight = ""
             }
         }
@@ -78,7 +78,7 @@ ColumnLayout {
         ConsoleTextField {
             objectName: fields.editing ? "terrainEditHeight" : "terrainCreateHeight"
             Layout.fillWidth: true
-            text: fields.obstacle ? "1" : fields.terrainHeight
+            text: fields.obstacle ? ui.obstacleHeight : fields.terrainHeight
             readOnly: fields.obstacle
             selectByMouse: true
             highlightOnHover: !fields.editing

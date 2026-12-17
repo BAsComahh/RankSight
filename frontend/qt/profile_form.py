@@ -1,5 +1,6 @@
-"""Read-only profile rows and appendix descriptions for the Qt unit form."""
+"""Profile fields, validation and appendix descriptions for the Qt unit form."""
 from collections.abc import Mapping
+import math
 import re
 
 
@@ -96,3 +97,60 @@ def catalog_rows(roster, catalog, values):
         if isinstance(details, (list, tuple)) and details:
             rows.append(row(label, "\n".join(map(str, details))))
     return summary, rows
+
+
+def _build_fields(rows):
+    return [
+        dict(
+            key=key,
+            label=label,
+            kind=field_kind,
+            value=(
+                bool(value) if field_kind == "bool"
+                else list(value) if field_kind == "stats"
+                else (", ".join(value) if isinstance(value, (tuple, list)) else str(value or "")) if field_kind == "rules"
+                else ("" if value is None else str(value))
+            ),
+            options=[opt[0] for opt in options] if options else [],
+            optionLabels=[opt[1] for opt in options] if options else [],
+        )
+        for key, label, value, field_kind, options in rows
+    ]
+
+
+def profile_fields(state, uid):
+    unit = state.units.units.get(uid)
+    if unit is None:
+        return None
+    catalog = state.units.types[unit["type_id"]]
+    values = {**catalog.get("attributes", {}), **unit["attributes"]}
+    summary, reference = catalog_rows(state.units, catalog, values)
+    return _build_fields(summary + [
+        ("speed_in", "Speed (inches)", values.get("speed_in"), "number", None),
+        ("height", "Rule height", values.get("height"), "number", None),
+        ("side", "Side / army", values.get("side"), "side", None),
+        ("unit_kind", "Unit kind", values.get("unit_kind"), "choice",
+         [("", "Unknown / Unset"), ("ordinary", "Ordinary"),
+          ("war_engine", "War Engine"), ("individual", "Individual")]),
+        ("special_rules", "Special rules (comma separated)", values.get("special_rules"), "rules", None),
+        ("engaged", "Currently engaged", values.get("engaged"), "bool", None),
+        ("wavering", "Currently wavering", values.get("wavering"), "bool", None),
+    ] + reference)
+
+
+def parse_profile(rows):
+    values = {}
+    for row in rows:
+        if row["kind"] in ("readonly", "stats"):
+            continue
+        value = row["value"]
+        if row["kind"] == "number":
+            value = None if str(value).strip() == "" else float(value)
+            if value is not None and (not math.isfinite(value) or value < 0):
+                raise ValueError("Enter finite, non-negative numbers, or leave unknown values empty.")
+        elif row["kind"] == "rules":
+            value = [part.strip() for part in str(value).split(",") if part.strip()]
+        elif row["kind"] != "bool":
+            value = str(value).strip() or None
+        values[row["key"]] = value
+    return values

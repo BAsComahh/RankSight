@@ -6,26 +6,26 @@ import QtQuick.Layouts
 ColumnLayout {
     id: controls
     required property var uiState
+    required property QtObject capabilities
     property bool replayDetailsOpen: false
-    readonly property string kind: (flow.state && flow.state.kind) ? flow.state.kind : "live"
     readonly property var replayInfo: (flow.state && flow.state.replayInfo) ? flow.state.replayInfo : ({})
     readonly property bool offlineScrubbing: offlineSlider.scrubbing
     readonly property bool offlineSpeedPopupOpen: offlineSpeed.popup.visible
     Layout.fillWidth: true
     spacing: 8
 
-    readonly property var modeStyle: Theme.modeStyle(kind, true)
+    readonly property var modeStyle: Theme.modeStyle(capabilities.kind, true)
 
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: barContent.implicitHeight + 14
         radius: Theme.radiusLg
         color: Theme.bgSurface
-        border.color: controls.kind === "live" ? Theme.border : controls.modeStyle.border
+        border.color: controls.capabilities.live ? Theme.border : controls.modeStyle.border
         clip: true
 
         Rectangle {
-            visible: controls.kind !== "live"
+            visible: !controls.capabilities.live
             width: 3
             height: parent.height
             anchors.left: parent.left
@@ -35,7 +35,7 @@ ColumnLayout {
         ColumnLayout {
             id: barContent
             anchors.fill: parent
-            anchors.leftMargin: controls.kind !== "live" ? 15 : 12
+            anchors.leftMargin: !controls.capabilities.live ? 15 : 12
             anchors.rightMargin: 12
             anchors.topMargin: 7
             anchors.bottomMargin: 7
@@ -43,7 +43,7 @@ ColumnLayout {
 
             // Live unified toolbar (display layers on the left, match actions on the right)
             RowLayout {
-                visible: controls.kind === "live"
+                visible: controls.capabilities.live
                 Layout.fillWidth: true
                 spacing: 8
 
@@ -158,7 +158,7 @@ ColumnLayout {
 
             // Sub-workflow contextual bars (Recovery / Recalibrate / Replay / Debug)
             RowLayout {
-                visible: controls.kind !== "live"
+                visible: !controls.capabilities.live
                 Layout.fillWidth: true
                 spacing: 8
 
@@ -167,21 +167,21 @@ ColumnLayout {
                     spacing: 8
 
                     ConsoleButton {
-                        visible: controls.kind === "debug"
+                        visible: controls.capabilities.debug
                         text: "Save snapshot"
                         primary: true
                         implicitHeight: 32
                         onClicked: flow.action("saveDebug")
                     }
                     OverlayToggles {
-                        visible: controls.kind === "debug"
+                        visible: controls.capabilities.debug
                         uiState: controls.uiState
                         prefix: "debug"
                     }
 
                     // Replay header title & action delta (no button border)
                     RowLayout {
-                        visible: controls.kind === "replay"
+                        visible: controls.capabilities.replay
                         // The navigation buttons follow this slot, not the step's text width.
                         width: controls.width < 920 ? Math.max(0, barContent.width - detailsToggle.implicitWidth - 8) : 340
                         height: 32
@@ -257,7 +257,7 @@ ColumnLayout {
                         text: "Previous"
                         shortcut: "A"
                         implicitHeight: 32
-                        visible: controls.kind === "replay"
+                        visible: controls.capabilities.replay
                         enabled: flow.state.step > 0
                         onClicked: flow.action("previous")
                     }
@@ -265,7 +265,7 @@ ColumnLayout {
                         text: "Next"
                         shortcut: "D"
                         implicitHeight: 32
-                        visible: controls.kind === "replay"
+                        visible: controls.capabilities.replay
                         enabled: flow.state.step + 1 < flow.state.steps
                         onClicked: flow.action("next")
                     }
@@ -273,11 +273,11 @@ ColumnLayout {
                         text: "Refresh"
                         variant: "subtle"
                         implicitHeight: 32
-                        visible: controls.kind === "replay"
+                        visible: controls.capabilities.replay
                         onClicked: flow.action("refresh")
                     }
                     OverlayToggles {
-                        visible: controls.kind === "replay"
+                        visible: controls.capabilities.replay
                         uiState: controls.uiState
                         prefix: "replay"
                         showMasksPill: false
@@ -289,9 +289,9 @@ ColumnLayout {
                         objectName: "recoveryPoints"
                         text: "Points"
                         implicitHeight: 32
-                        visible: controls.kind === "recovery"
-                        active: flow.state.tool === "Points"
-                        enabled: !flow.state.busy
+                        visible: controls.capabilities.recovery
+                        active: controls.capabilities.recoveryTool === "Points"
+                        enabled: controls.capabilities.canAct
                         tooltipText: "Left click + / right click − points to segment the candidate."
                         onClicked: flow.setRecoveryTool("Points")
                     }
@@ -299,9 +299,9 @@ ColumnLayout {
                         objectName: "recoveryRectangle"
                         text: "Rectangle"
                         implicitHeight: 32
-                        visible: controls.kind === "recovery"
-                        active: flow.state.tool === "Rectangle"
-                        enabled: !flow.state.busy
+                        visible: controls.capabilities.recovery
+                        active: controls.capabilities.recoveryTool === "Rectangle"
+                        enabled: controls.capabilities.canAct
                         tooltipText: "Drag with the left mouse button to draw the recovery candidate."
                         onClicked: flow.setRecoveryTool("Rectangle")
                     }
@@ -309,9 +309,9 @@ ColumnLayout {
                         objectName: "recoveryQuad"
                         text: "Four corners"
                         implicitHeight: 32
-                        visible: controls.kind === "recovery"
-                        active: flow.state.tool === "Quad"
-                        enabled: !flow.state.busy
+                        visible: controls.capabilities.recovery
+                        active: controls.capabilities.recoveryTool === "Quad"
+                        enabled: controls.capabilities.canAct
                         tooltipText: "Click four corners to draw the recovery candidate."
                         onClicked: flow.setRecoveryTool("Quad")
                     }
@@ -320,8 +320,8 @@ ColumnLayout {
                         text: "Confirm " + (flow.state.targetUnitId || "")
                         primary: true
                         implicitHeight: 32
-                        visible: controls.kind === "recovery" && Boolean(flow.state.canConfirmTarget)
-                        enabled: !flow.state.busy
+                        visible: controls.capabilities.recovery && Boolean(flow.state.canConfirmTarget)
+                        enabled: controls.capabilities.canAct
                         property var pressInfo: ({})
                         onPressed: pressInfo = flow.recoveryPress("confirm", flow.state.targetUnitId)
                         onClicked: flow.releaseRecovery(pressInfo)
@@ -330,8 +330,8 @@ ColumnLayout {
                         text: "Correct"
                         primary: true
                         implicitHeight: 32
-                        visible: controls.kind === "recovery" && flow.state.review
-                        enabled: !flow.state.busy
+                        visible: controls.capabilities.recovery && flow.state.review
+                        enabled: controls.capabilities.canAct
                         property var pressInfo: ({})
                         onPressed: pressInfo = flow.recoveryPress("correct", flow.state.reviewUnitId)
                         onClicked: flow.releaseRecovery(pressInfo)
@@ -339,8 +339,8 @@ ColumnLayout {
                     ConsoleButton {
                         text: "No / Search again"
                         implicitHeight: 32
-                        visible: controls.kind === "recovery" && flow.state.review
-                        enabled: !flow.state.busy
+                        visible: controls.capabilities.recovery && flow.state.review
+                        enabled: controls.capabilities.canAct
                         property var pressInfo: ({})
                         onPressed: pressInfo = flow.recoveryPress("reject", flow.state.reviewUnitId)
                         onClicked: flow.releaseRecovery(pressInfo)
@@ -349,17 +349,17 @@ ColumnLayout {
                         text: "Clear / Retry"
                         variant: "subtle"
                         implicitHeight: 32
-                        visible: controls.kind === "recovery"
-                        enabled: !flow.state.busy
+                        visible: controls.capabilities.recovery
+                        enabled: controls.capabilities.canAct
                         onClicked: flow.action("clear")
                     }
                     OverlayToggles {
-                        visible: controls.kind === "recovery"
+                        visible: controls.capabilities.recovery
                         uiState: controls.uiState
                         prefix: "recovery"
                     }
                     Rectangle {
-                        visible: controls.kind === "recovery"
+                        visible: controls.capabilities.recovery
                         implicitWidth: recCandTxt.implicitWidth + 16
                         implicitHeight: 32
                         radius: Theme.radiusSm
@@ -378,7 +378,7 @@ ColumnLayout {
 
                     // Recalibrate inline inputs
                     RowLayout {
-                        visible: controls.kind === "recalibrate"
+                        visible: controls.capabilities.recalibrate
                         spacing: 8
                         onVisibleChanged: if (visible) { length.text = controls.uiState.boardWidth; depth.text = controls.uiState.boardDepth }
 
@@ -429,7 +429,7 @@ ColumnLayout {
                 // Expandable technical telemetry toggle in Replay
                 Button {
                     id: detailsToggle
-                    visible: controls.kind === "replay"
+                    visible: controls.capabilities.replay
                     implicitHeight: 32
                     leftPadding: 10
                     rightPadding: 10
@@ -471,16 +471,16 @@ ColumnLayout {
                 }
 
                 ConsoleButton {
-                    text: controls.uiState.offline ? "Back to timeline" : controls.kind === "debug" ? "Resume Live" : "Back to Live"
+                    text: controls.uiState.offline ? "Back to timeline" : controls.capabilities.debug ? "Resume Live" : "Back to Live"
                     shortcut: "Esc"
                     implicitHeight: 32
-                    enabled: !flow.state.busy
+                    enabled: controls.capabilities.canAct
                     onClicked: flow.action("cancel")
                 }
             }
 
             ColumnLayout {
-                visible: controls.uiState.offline && controls.kind === "live"
+                visible: controls.capabilities.offlineTimeline
                 Layout.fillWidth: true
                 spacing: 2
 
@@ -562,7 +562,7 @@ ColumnLayout {
                         Binding {
                             target: offlineSlider
                             property: "value"
-                            value: controls.uiState.offlinePosition || 0
+                            value: ui.telemetry.offlinePosition || 0
                             when: !offlineSlider.scrubbing
                             restoreMode: Binding.RestoreNone
                         }
@@ -574,7 +574,7 @@ ColumnLayout {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: controls.uiState.offlineObservation || ""
+                    text: ui.telemetry.offlineObservation || ""
                     color: Theme.inkSecondary
                     elide: Text.ElideRight
                 }
@@ -583,7 +583,7 @@ ColumnLayout {
             // Replay discrete step timeline slider (P02)
             RowLayout {
                 id: replayTimelineRow
-                visible: controls.kind === "replay" && flow.state.steps > 0
+                visible: controls.capabilities.replay && flow.state.steps > 0
                 Layout.fillWidth: true
                 spacing: 10
 
@@ -730,8 +730,8 @@ ColumnLayout {
 
             // Secondary guidance (non-replay) or collapsible replay telemetry row
             RowLayout {
-                visible: controls.kind !== "live" && (
-                    controls.kind !== "replay"
+                visible: !controls.capabilities.live && (
+                    !controls.capabilities.replay
                     || controls.replayDetailsOpen
                     || (controls.replayInfo.error || "").length > 0
                     || (controls.replayInfo.backgroundNote || "").length > 0
@@ -740,17 +740,17 @@ ColumnLayout {
                 spacing: 10
 
                 Text {
-                    visible: controls.kind !== "replay"
+                    visible: !controls.capabilities.replay
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Theme.inkSecondary
                     font.pixelSize: Theme.textXs
                     text: {
-                        if (controls.kind === "recalibrate") return "Click four corners directly on the continuous raw video; right click undoes. Playback continues."
-                        if (controls.kind === "recovery") {
-                            const hint = flow.state.tool === "Rectangle"
+                        if (controls.capabilities.recalibrate) return "Click four corners directly on the continuous raw video; right click undoes. Playback continues."
+                        if (controls.capabilities.recovery) {
+                            const hint = controls.capabilities.recoveryTool === "Rectangle"
                                          ? "Drag a rectangle over the unit, then click or drag its ID."
-                                         : flow.state.tool === "Quad"
+                                         : controls.capabilities.recoveryTool === "Quad"
                                          ? ("Click 4 corners (" + ((flow.state.quadVertices || []).length) + "/4 · Right-click removes vertex), then click or drag its ID.")
                                          : "Left: + point · Right: − point, then click or drag an ID."
                             return hint + (flow.state.note ? (" · " + flow.state.note) : "")
@@ -760,7 +760,7 @@ ColumnLayout {
                 }
 
                 Flow {
-                    visible: controls.kind === "replay"
+                    visible: controls.capabilities.replay
                     Layout.fillWidth: true
                     spacing: 12
 

@@ -40,6 +40,8 @@ Qt 的竖排信息卡和右半环沿用[设计截图](../docs/ui-archive/unit-in
 
 Live Move 在派发前读取 [MOVE_PARAMETERS](../application/config.py)，同一份快照参与请求与场景缓存判等并传给工作线程。默认按 12.7 mm 站距、7.5° 基础角、突变处 3.75° 采样，Advance 按位置和角度分格轮询一轮。配置改变会使旧结果失效。工作线程打包只读 `SpanBatch`，发布和前端读取复用同一批数组，悬停只展开选中路径。详见[规则接口与采样限制](../components/game_rules/README.md#movement-preview)。
 
+Qt 的 `MatchClock` 在窗口线程驱动一次比赛更新，`MatchBridge` 负责注册输入和分层发布，`Workflows` 负责辅助流程命令和编辑草稿。视频、静态叠加、交互绘图与时间提示可独立刷新，播放时保持控件、单位列表与未提交字段稳定。回放使用冻结场景，比赛源仍由应用推进。离线查看器有独立的只读时间轴。调用接口与模块职责见 [Qt 窗口与发布边界](qt/README.md#窗口与发布边界)。
+
 应用核心按 D35／I14 迁出主体，以 `292dc30` 保存阶段 checkpoint。Qt 通过 application 命令及快照工作，验收状态见 [TODO I14](../TODO.md#7-叠加层与解说交互)。
 
 2026-11-10 确认先设计、再实施。操作者控制台保持视频为主。独立观众窗口计划自动跟随控制台 Live／Replay／What-if 模式，需求与状态见 [TODO I13](../TODO.md#7-叠加层与解说交互)。

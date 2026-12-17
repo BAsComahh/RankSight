@@ -1,7 +1,7 @@
 """Build one QML window for one match, also usable with an injected application."""
 from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QEvent, Property, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonType
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -41,7 +41,43 @@ _THEME_URL = QUrl.fromLocalFile(str(Path(__file__).with_name("Theme.qml")))
 _theme_registered = False
 
 
+def destroy_window(engine, bridge):
+    """Stop dispatch, then release QML while its context properties are still alive."""
+    try:
+        bridge.close()
+    finally:
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(engine, QEvent.DeferredDelete)
+
+
 def create_window(app, match, *, visible=True, preview_width=960):
+    """Take ownership of the match, including cleanup if startup fails."""
+    try:
+        _prepare_qml()
+        engine = QQmlApplicationEngine()
+        bridge = MatchBridge(match)
+    except Exception:
+        match.close()
+        raise
+    try:
+        engine.addImageProvider("match", bridge.images)
+        context = engine.rootContext()
+        context.setContextProperty("ui", bridge)
+        context.setContextProperty("flow", bridge.flow)
+        engine._appearance = Appearance()  # Keep it alive until QML has been destroyed.
+        context.setContextProperty("appearance", engine._appearance)
+        engine.setInitialProperties({"visible": visible, "width": max(820, preview_width + 340)})
+        engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Main.qml"))))
+        if not engine.rootObjects():
+            raise RuntimeError("Qt registration window failed to load.")
+        app.aboutToQuit.connect(bridge.close)
+    except Exception:
+        destroy_window(engine, bridge)
+        raise
+    return engine, bridge
+
+
+def _prepare_qml():
     global _theme_registered
     if not _theme_registered:
         QQuickStyle.setStyle("Basic")
@@ -52,18 +88,3 @@ def create_window(app, match, *, visible=True, preview_width=960):
         font_path = fonts_dir / filename
         if font_path.is_file():
             QFontDatabase.addApplicationFont(str(font_path))
-    bridge = MatchBridge(match)
-    engine = QQmlApplicationEngine()
-    engine.addImageProvider("match", bridge.images)
-    engine.rootContext().setContextProperty("ui", bridge)
-    engine.rootContext().setContextProperty("flow", bridge.flow)
-    appearance = Appearance()
-    engine._appearance = appearance  # keep the QObject alive for the engine lifetime
-    engine.rootContext().setContextProperty("appearance", appearance)
-    engine.setInitialProperties({"visible": visible, "width": max(820, preview_width + 340)})
-    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Main.qml"))))
-    if not engine.rootObjects():
-        bridge.close()
-        raise RuntimeError("Qt registration window failed to load.")
-    app.aboutToQuit.connect(bridge.close)
-    return engine, bridge

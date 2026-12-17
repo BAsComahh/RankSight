@@ -270,10 +270,89 @@ def step_summary_text(step):
     return ""
 
 
+def _timeline(state, replay):
+    timeline = []
+    for idx, entry in enumerate(replay.steps):
+        u_id = entry.get("unit_id") or ""
+        u_side = unit_list_side(state, u_id, default="")
+        timeline.append(dict(
+            index=idx,
+            label=entry["label"],
+            unit=u_id,
+            side=u_side,
+            time=f"{entry['end_timestamp_seconds']:.1f}s",
+            summary=step_summary_text(entry),
+        ))
+    return timeline
+
+
+def _replay_info(state, replay):
+    scene = replay.scene
+    step = replay.steps[replay.selected] if replay.steps else None
+    unavailable = []
+    observed_time = recorded_time = calib_ver = dimensions = bg_note = "—"
+    if scene is not None and scene["step"] == step:
+        obs = scene["display_observation"]
+        stamp = lambda value: "unknown" if value is None else f"{value:.2f}s"
+        observed_time = stamp(obs.get("observation_timestamp_seconds"))
+        recorded_time = stamp(obs.get("timestamp_seconds"))
+        calib_ver = f"v{scene['calibration']['version']}"
+        dims = scene["board_size_mm"]
+        dimensions = f"{dims[0]:g} × {dims[1]:g} mm"
+        bg_note = scene.get("background_note", "")
+        for uid, unit in scene["units"].items():
+            if replay_unit_corners(unit) is None:
+                reason = "inactive" if not unit.get("active", True) else "unavailable"
+                unavailable.append(f"{uid} ({reason})")
+    else:
+        dimensions = ""
+        bg_note = "Loading step…" if step is not None and replay.loading and not replay.error else ""
+
+    step_unit = (step.get("unit_id") or "") if step else ""
+    step_side = unit_list_side(state, step_unit, default="")
+    step_summary = step_summary_text(step)
+
+    return dict(
+        stepText=(f"Step {replay.selected} / {len(replay.steps) - 1}" if replay.steps
+                  else "Loading history…" if replay.loading else "No steps"),
+        stepLabel=step["label"] if step else "",
+        stepUnit=step_unit,
+        stepSide=step_side,
+        stepSummary=step_summary,
+        endTime=f"{step['end_timestamp_seconds']:.2f}s" if step else "—",
+        firstTime=f"{replay.steps[0]['end_timestamp_seconds']:.1f}s" if replay.steps else "—",
+        lastTime=f"{replay.steps[-1]['end_timestamp_seconds']:.1f}s" if replay.steps else "—",
+        observedTime=observed_time,
+        recordedTime=recorded_time,
+        calibrationVersion=calib_ver,
+        unavailable=", ".join(unavailable),
+        unavailableCount=len(unavailable),
+        backgroundNote=bg_note,
+        boardDimensions=dimensions,
+        error=replay.error or "",
+    )
+
+
 class ReplayView:
     def __init__(self):
         self.image_key = self._image = None
         self.badges = []
+        self._timeline_key = self._info_key = None
+        self._steps, self._info = [], {}
+
+    def project(self, state, replay):
+        timeline_key = (replay.epoch, replay.steps, tuple(
+            (uid, unit_list_side(state, uid, default="")) for uid in state.units.units
+        )) if replay.active else None
+        if timeline_key != self._timeline_key:
+            self._steps = _timeline(state, replay) if replay.active else []
+            self._timeline_key = timeline_key
+        info_key = (timeline_key, replay.selected, replay.scene_revision,
+                    replay.loading, replay.error) if replay.active else None
+        if info_key != self._info_key:
+            self._info = _replay_info(state, replay) if replay.active else {}
+            self._info_key = info_key
+        return self._steps, self._info
 
     def render(self, state, replay, frame, *, show_trays, show_labels):
         height, width = frame.shape[:2]

@@ -1,6 +1,9 @@
 """Display values for already accepted terrain and its Qt card."""
+import math
+
 import numpy as np
 
+from components.game_rules.scene import OBSTACLE_HEIGHT
 from components.homography import transform_points
 from components.homography.geometry import polygon_area
 from .board import TERRAIN_KIND_BGR, bgr_hex
@@ -12,8 +15,8 @@ def terrain_row(state, item):
     label = str(item.get("label") or tid or "Terrain")
     height = item.get("height")
     is_obstacle = kind == "obstacle"
-    height_text = "1 (fixed)" if is_obstacle else (f"{height:g}" if isinstance(height, (int, float)) else "—")
-    height_raw = "1" if is_obstacle else ("" if height is None else f"{height:g}")
+    height_text = f"{OBSTACLE_HEIGHT:g} (fixed)" if is_obstacle else (f"{height:g}" if isinstance(height, (int, float)) else "—")
+    height_raw = f"{OBSTACLE_HEIGHT:g}" if is_obstacle else ("" if height is None else f"{height:g}")
     bgr = TERRAIN_KIND_BGR.get(kind, (162, 174, 184))
 
     frame_h, frame_w = state.current.frame.shape[:2]
@@ -61,3 +64,39 @@ def terrain_row(state, item):
         centerX=cx,
         centerY=cy,
     )
+
+
+def place_terrain_card(cx, cy):
+    card_x = cx - 0.16 if cx > 0.30 else cx + 0.16
+    return (float(np.clip(card_x, 0.12, 0.88)), float(np.clip(cy, 0.14, 0.86)))
+
+
+def parse_terrain(values, *, editing):
+    label = str(values.get("label") or "").strip()
+    if not label:
+        raise ValueError("Enter a terrain label.")
+    kind = str(values.get("kind") or "").strip() or "blocking"
+    raw_height = values.get("height")
+    height_text = "" if raw_height is None else str(raw_height).strip()
+    height = OBSTACLE_HEIGHT if kind == "obstacle" else float(height_text) if height_text else None
+    if height is not None and (not math.isfinite(height) or height < 0):
+        message = ("Enter a finite, non-negative height, or leave unknown values empty." if editing else
+                   "Enter finite, non-negative numbers, or leave unknown values empty.")
+        raise ValueError(message)
+    return dict(label=label, kind=kind, height=height)
+
+
+class TerrainRows:
+    def __init__(self):
+        self._key = None
+        self.rows = []
+
+    def project(self, state):
+        # A calibration fixes all three projection matrices for this generation.
+        visible = state.stage == "register" and state.board.homography is not None
+        key = (state.source_ref.generation, state.board.calibration_version,
+               state.current.frame.shape[:2], state.rules.terrain) if visible else None
+        if key != self._key:
+            self.rows = [terrain_row(state, item) for item in state.rules.terrain] if visible else []
+            self._key = key
+        return self.rows

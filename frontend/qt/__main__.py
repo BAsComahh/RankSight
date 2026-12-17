@@ -16,11 +16,9 @@ def main():
             stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         from PySide6.QtGui import QGuiApplication
-        from PySide6.QtCore import QCoreApplication, QEvent
-        from .window import create_window
+        from .window import create_window, destroy_window
     except ModuleNotFoundError as error:
         parser.error(f"{error}. Install project dependencies with python -m pip install -r requirements.txt.")
-    match = None
     try:
         app = QGuiApplication(sys.argv[:1])
         result = vars(args).pop("offline")
@@ -34,15 +32,9 @@ def main():
         try:
             return app.exec()
         finally:
-            bridge.close()
-            # Destroy the QML objects before their context property.
-            engine.deleteLater()
-            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            destroy_window(engine, bridge)
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
-    finally:
-        if match is not None:
-            match.close()
 
 
 if __name__ == "__main__":

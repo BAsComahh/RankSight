@@ -10,7 +10,25 @@ Item {
     property string selectedTerrainId: ""
     property int hoverObjectId: -1
 
+    // Pointer coordinates and delegate geometry share the painted surface.
+    function hitIndex(px, py, unitsOnly) {
+        if (!visible || px < 0 || py < 0 || px >= width || py >= height)
+            return -1
+        for (let i = pills.count - 1; i >= 0; --i) {
+            const item = pills.itemAt(i)
+            if (!item || !item.visible || !(item.isUnit || (!unitsOnly && item.isTerrain)))
+                continue
+            const r = Math.min(item.radius, item.width / 2, item.height / 2)
+            const dx = Math.max(0, Math.abs(px - item.x - item.width / 2) - item.width / 2 + r)
+            const dy = Math.max(0, Math.abs(py - item.y - item.height / 2) - item.height / 2 + r)
+            if (dx * dx + dy * dy <= r * r)
+                return i
+        }
+        return -1
+    }
+
     Repeater {
+        id: pills
         model: badgeLayer.badges
         Rectangle {
             id: pill

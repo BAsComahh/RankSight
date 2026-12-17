@@ -11,12 +11,12 @@ Item {
     property rect imageRect: Qt.rect(0, 0, width, height)
     visible: viewData.selected
 
-    readonly property real menuWidth: 416
-    readonly property real menuHeight: 266
-    readonly property real arcCx: 236
-    readonly property real arcCy: 133
-    readonly property real arcRx: 108
-    readonly property real arcRy: 124
+    readonly property real menuWidth: ui.hudMenu.menuWidth
+    readonly property real menuHeight: ui.hudMenu.menuHeight
+    readonly property real arcCx: ui.hudMenu.arcCx
+    readonly property real arcCy: ui.hudMenu.arcCy
+    readonly property real arcRx: ui.hudMenu.arcRx
+    readonly property real arcRy: ui.hudMenu.arcRy
 
     readonly property real topExtent: arcCy
     readonly property real bottomExtent: menuHeight - arcCy

@@ -1,17 +1,35 @@
 """Qt adapters for existing live maintenance commands and read-only replay."""
 import math
+from typing import Protocol
 
 import cv2
 import numpy as np
 from PySide6.QtCore import QObject, Property, Signal, Slot
+
 from frontend.presentation import can_recover_unit
 
 from components.homography import transform_points
 from components.homography.geometry import order_corners
-from .board import clamped_rectangle, draw_numbered_vertices, draw_terrain_prompt, unit_list_side
-from .profile_form import catalog_rows
-from .replay_view import ReplayView, replay_unit_corners, step_summary_text
-from .terrain_view import terrain_row
+from .board import clamped_rectangle, draw_numbered_vertices, draw_terrain_prompt
+from .profile_form import parse_profile, profile_fields
+from .replay_view import ReplayView
+from .terrain_view import TerrainRows, parse_terrain, place_terrain_card, terrain_row
+
+
+class WorkflowHost(Protocol):
+    @property
+    def closed(self) -> bool: ...
+
+    @property
+    def displayed_state(self): ...
+
+    @property
+    def display_size(self): ...
+
+    def clear_registration_vertices(self): ...
+    def display_note(self, snapshot): ...
+    def publish_local_change(self, *, notice=None): ...
+    def refresh_view(self, receipt=None, *, feedback=None): ...
 
 
 class Workflows(QObject):
@@ -24,9 +42,10 @@ class Workflows(QObject):
     formRequested = Signal()
     profileLoaded = Signal()
 
-    def __init__(self, bridge):
-        super().__init__(bridge)
-        self.bridge, self.match = bridge, bridge.match
+    def __init__(self, match, live, host: WorkflowHost, parent):
+        super().__init__(parent)
+        self.match, self.live, self.host = match, live, host
+        self.offline = getattr(match, "offline", False)
         self.mode = "live"
         self.points = []
         self.terrain_tool = "Polygon"
@@ -37,7 +56,8 @@ class Workflows(QObject):
         self._recovery_hover = False
         self._recovery_rows = []
         self._replay_steps = []
-        self._replay_steps_key = None
+        self._terrain = TerrainRows()
+        self._recovery_key = None
         self._terrain_rows = []
         self._selected_terrain_id = ""
         self._terrain_info_open = False
@@ -95,52 +115,25 @@ class Workflows(QObject):
     def formError(self):
         return self._form_error
 
-    def _set_form_error(self, error):
+    def _set_form_error(self, error, pending=None):
         if error != self._form_error:
             self._form_error = error
-            self.formChanged.emit()
+            if pending is None:
+                self.formChanged.emit()
+            else:
+                pending.append(self.formChanged)
 
     def kind(self, state):
         return "recovery" if state.recovery["active"] else "replay" if self.match.replay.active else self.mode
 
-    @staticmethod
-    def _build_fields(rows):
-        return [
-            dict(
-                key=key,
-                label=label,
-                kind=field_kind,
-                value=(
-                    bool(value) if field_kind == "bool"
-                    else list(value) if field_kind == "stats"
-                    else (", ".join(value) if isinstance(value, (tuple, list)) else str(value or "")) if field_kind == "rules"
-                    else ("" if value is None else str(value))
-                ),
-                options=[opt[0] for opt in options] if options else [],
-                optionLabels=[opt[1] for opt in options] if options else [],
-            )
-            for key, label, value, field_kind, options in rows
-        ]
-
-    def _load_profile(self, state, uid):
-        unit = state.units.units.get(uid)
-        if unit is None:
+    def _load_profile(self, state, uid, pending=None):
+        fields = profile_fields(state, uid)
+        if fields is None:
             return False
-        catalog = state.units.types[unit["type_id"]]
-        values = {**catalog.get("attributes", {}), **unit["attributes"]}
-        summary, reference = catalog_rows(state.units, catalog, values)
-        self._unit_id, self._reference = uid, state.source_ref
-        self._fields = self._build_fields(summary + [
-            ("speed_in", "Speed (inches)", values.get("speed_in"), "number", None),
-            ("height", "Rule height", values.get("height"), "number", None),
-            ("side", "Side / army", values.get("side"), "side", None),
-            ("unit_kind", "Unit kind", values.get("unit_kind"), "choice",
-             [("", "Unknown / Unset"), ("ordinary", "Ordinary"),
-              ("war_engine", "War Engine"), ("individual", "Individual")]),
-            ("special_rules", "Special rules (comma separated)", values.get("special_rules"), "rules", None),
-            ("engaged", "Currently engaged", values.get("engaged"), "bool", None),
-            ("wavering", "Currently wavering", values.get("wavering"), "bool", None),
-        ] + reference)
+        self._unit_id, self._reference, self._fields = uid, state.source_ref, fields
+        if pending is not None:
+            pending.extend((self.formChanged, self.profileLoaded))
+            return True
         self.formChanged.emit()
         self.profileLoaded.emit()
         return True
@@ -152,19 +145,16 @@ class Workflows(QObject):
             self._set_form_error("")
             self.refresh()
 
-    @staticmethod
-    def _place_terrain_card(cx, cy):
-        card_x = cx - 0.16 if cx > 0.30 else cx + 0.16
-        return (float(np.clip(card_x, 0.12, 0.88)), float(np.clip(cy, 0.14, 0.86)))
-
     def publish(self, state, calibration):
+        """Stage workflow updates. The host flushes signals after all layers are ready."""
+        pending = []
         recovery, replay = state.recovery, self.match.replay
         if self.mode == "recalibrate" and calibration is None:
             self.mode, self.points = "live", []
         if not state.registration_editable:
             if self.mode == "terrain":
                 self.mode, self.points = "live", []
-                self._set_form_error("")
+                self._set_form_error("", pending)
                 self._terrain_form = None
             self._selected_terrain_id = ""
             self._terrain_info_open = False
@@ -174,20 +164,17 @@ class Workflows(QObject):
             self._recovery_hover = False
             self._recovery_target = ""
         if self._profile_open:
-            uid = self.bridge.live.unit_id
+            uid = self.live.unit_id
             if state.stage != "playback" or kind != "live" or not uid or uid not in state.units.units:
                 self._profile_open = False
             elif uid != self._unit_id:
-                self._set_form_error("")
-                self._load_profile(state, uid)
+                self._set_form_error("", pending)
+                self._load_profile(state, uid, pending)
 
-        terrain_rows = (
-            [terrain_row(state, item) for item in state.rules.terrain]
-            if state.stage == "register" and state.board.homography is not None else []
-        )
+        terrain_rows = self._terrain.project(state)
         if terrain_rows != self._terrain_rows:
             self._terrain_rows = terrain_rows
-            self.terrainRowsChanged.emit()
+            pending.append(self.terrainRowsChanged)
         selected_terrain = next((row for row in terrain_rows if row["id"] == self._selected_terrain_id), None)
         if self._selected_terrain_id and selected_terrain is None:
             self._selected_terrain_id = ""
@@ -197,49 +184,36 @@ class Workflows(QObject):
         if self._recovery_target and self._recovery_target not in labels:
             self._recovery_target = ""
         target_uid = self._recovery_target or (labels[0] if len(labels) == 1 else "")
-        rows = []
-        for uid in labels:
-            unit = state.units.units[uid]
-            catalog = state.units.types[unit["type_id"]]
-            tracking = state.tracking.get(uid)
-            status = ("review" if uid == recovery["review_unit_id"] or
-                      (tracking is not None and tracking.recovery_phase == "review")
-                      else "failed" if (tracking is not None and tracking.status == "failed")
-                      else "active")
-            rows.append(dict(
-                id=uid,
-                side=catalog.get("list_id", "A"),
-                name=catalog.get("unit_name") or catalog.get("name") or catalog.get("classification") or unit["type_id"],
-                subtitle=catalog.get("classification") or catalog.get("formation") or "",
-                status=status,
-            ))
-        if rows != self._recovery_rows:
-            self._recovery_rows = rows
-            self.recoveryRowsChanged.emit()
+        recovery_key = (recovery["review_unit_id"], tuple(
+            (uid, state.units.units[uid]["type_id"], state.tracking[uid].status if uid in state.tracking else None,
+             state.tracking[uid].recovery_phase if uid in state.tracking else None) for uid in labels
+        ), state.units.types if labels else None)
+        if self._recovery_key != recovery_key:
+            self._recovery_key = recovery_key
+            rows = []
+            for uid in labels:
+                unit = state.units.units[uid]
+                catalog = state.units.types[unit["type_id"]]
+                tracking = state.tracking.get(uid)
+                status = ("review" if uid == recovery["review_unit_id"] or
+                          (tracking is not None and tracking.recovery_phase == "review")
+                          else "failed" if (tracking is not None and tracking.status == "failed")
+                          else "active")
+                rows.append(dict(
+                    id=uid,
+                    side=catalog.get("list_id", "A"),
+                    name=catalog.get("unit_name") or catalog.get("name") or catalog.get("classification") or unit["type_id"],
+                    subtitle=catalog.get("classification") or catalog.get("formation") or "",
+                    status=status,
+                ))
+            if rows != self._recovery_rows:
+                self._recovery_rows = rows
+                pending.append(self.recoveryRowsChanged)
 
-        replay_steps_key = (
-            (replay.epoch, replay.steps,
-             tuple((uid, unit_list_side(state, uid, default="")) for uid in state.units.units))
-            if kind == "replay" else None
-        )
-        if replay_steps_key != self._replay_steps_key:
-            self._replay_steps_key = replay_steps_key
-            timeline = []
-            if kind == "replay" and replay.steps:
-                for idx, entry in enumerate(replay.steps):
-                    u_id = entry.get("unit_id") or ""
-                    u_side = unit_list_side(state, u_id, default="")
-                    timeline.append(dict(
-                        index=idx,
-                        label=entry["label"],
-                        unit=u_id,
-                        side=u_side,
-                        time=f"{entry['end_timestamp_seconds']:.1f}s",
-                        summary=step_summary_text(entry),
-                    ))
-            if timeline != self._replay_steps:
-                self._replay_steps = timeline
-                self.replayStepsChanged.emit()
+        timeline, replay_info = self.replay_view.project(state, replay)
+        if timeline != self._replay_steps:
+            self._replay_steps = timeline
+            pending.append(self.replayStepsChanged)
 
         note = ""
         if kind == "recovery":
@@ -249,55 +223,9 @@ class Workflows(QObject):
         elif kind == "debug":
             note = self._debug_note
         elif kind != "live":
-            note = self.bridge.display_note(state)
-        replay_info = {}
-        if kind == "replay":
-            scene = replay.scene
-            step = replay.steps[replay.selected] if replay.steps else None
-            unavailable = []
-            observed_time = recorded_time = calib_ver = dimensions = bg_note = "—"
-            if scene is not None and scene["step"] == step:
-                obs = scene["display_observation"]
-                stamp = lambda value: "unknown" if value is None else f"{value:.2f}s"
-                observed_time = stamp(obs.get("observation_timestamp_seconds"))
-                recorded_time = stamp(obs.get("timestamp_seconds"))
-                calib_ver = f"v{scene['calibration']['version']}"
-                dims = scene["board_size_mm"]
-                dimensions = f"{dims[0]:g} × {dims[1]:g} mm"
-                bg_note = scene.get("background_note", "")
-                for uid, unit in scene["units"].items():
-                    if replay_unit_corners(unit) is None:
-                        reason = "inactive" if not unit.get("active", True) else "unavailable"
-                        unavailable.append(f"{uid} ({reason})")
-            else:
-                dimensions = ""
-                bg_note = "Loading step…" if step is not None and replay.loading and not replay.error else ""
-
-            step_unit = (step.get("unit_id") or "") if step else ""
-            step_side = unit_list_side(state, step_unit, default="")
-            step_summary = step_summary_text(step)
-
-            replay_info = dict(
-                stepText=(f"Step {replay.selected} / {len(replay.steps) - 1}" if replay.steps
-                          else "Loading history…" if replay.loading else "No steps"),
-                stepLabel=step["label"] if step else "",
-                stepUnit=step_unit,
-                stepSide=step_side,
-                stepSummary=step_summary,
-                endTime=f"{step['end_timestamp_seconds']:.2f}s" if step else "—",
-                firstTime=f"{replay.steps[0]['end_timestamp_seconds']:.1f}s" if replay.steps else "—",
-                lastTime=f"{replay.steps[-1]['end_timestamp_seconds']:.1f}s" if replay.steps else "—",
-                observedTime=observed_time,
-                recordedTime=recorded_time,
-                calibrationVersion=calib_ver,
-                unavailable=", ".join(unavailable),
-                unavailableCount=len(unavailable),
-                backgroundNote=bg_note,
-                boardDimensions=dimensions,
-                error=replay.error or "",
-            )
-            if step is not None:
-                note = f"Step {replay.selected}: {step['label']} | " + (note or "")
+            note = self.host.display_note(state)
+        if kind == "replay" and replay.steps:
+            note = f"Step {replay.selected}: {replay_info['stepLabel']} | " + (note or "")
 
         candidate = recovery["preview"]
         has_candidate = bool(candidate is not None and candidate["prediction"]["masks"][0].any())
@@ -348,31 +276,32 @@ class Workflows(QObject):
         )
         if view != self._data:
             self._data = view
-            self.changed.emit()
+            pending.append(self.changed)
+        return pending
 
     def refresh(self, receipt=None, *, feedback=None):
-        return self.bridge.refresh_view(receipt, feedback=feedback)
+        return self.host.refresh_view(receipt, feedback=feedback)
 
     @Slot(str)
     @Slot(str, str)
     def open(self, tool, unit_id=""):
-        if self.bridge.closed or tool not in (
+        if self.host.closed or tool not in (
                 "terrain", "recover", "correct", "debug", "profile", "recalibrate", "replay"):
             return
         if unit_id and tool != "recover":
             return
-        if self.bridge.offline:
+        if self.offline:
             if tool == "replay":
                 if self.match.playing:
                     self.match.pause()
-                self.bridge.live.done()
+                self.live.done()
                 self.refresh(self.match.replay.open())
             return
         state = self.match.snapshot()
         if tool == "terrain":
             if not state.registration_editable or state.board.homography is None:
                 return
-            self.bridge.clear_registration_vertices()
+            self.host.clear_registration_vertices()
             self.match.scene_editing.terrain_clear_prompt()
             self.mode, self.points, self._reference = "terrain", [], state.source_ref
             self.terrain_tool, self._terrain_form = "Polygon", None
@@ -384,7 +313,7 @@ class Workflows(QObject):
         if tool in ("recover", "correct") and (not state.tracker_initialized or state.model_failed):
             return
         if tool == "correct":
-            tracking = state.tracking.get(self.bridge.live.unit_id)
+            tracking = state.tracking.get(self.live.unit_id)
             if self.kind(state) != "live" or tracking is None or not tracking.active:
                 return
         if unit_id and (self.kind(state) != "live" or not can_recover_unit(state, unit_id)):
@@ -399,13 +328,13 @@ class Workflows(QObject):
                 return
             receipt = self.match.pause_debug()
             if receipt.status == "accepted":
-                self.bridge.live.done()
+                self.live.done()
                 self.mode = "debug"
                 self._debug_note = "Video paused. Save the current frame, masks, trays and tracking state."
             self.refresh(receipt)
             return
         if tool == "profile":
-            uid = self.bridge.live.unit_id
+            uid = self.live.unit_id
             if uid is None or uid not in state.units.units:
                 return
             self._profile_open = True
@@ -417,10 +346,10 @@ class Workflows(QObject):
             self.match.calibration.cancel_recalibration()
         self.match.recovery.cancel()
         self.match.replay.clear()
-        self.bridge.live.done()
+        self.live.done()
         self.mode, self.points = "live", []
         if tool in ("correct", "recover"):
-            uid = self.bridge.live.unit_id if tool == "correct" else (unit_id or None)
+            uid = self.live.unit_id if tool == "correct" else (unit_id or None)
             self.recovery_tool = "Points"
             self.recovery_vertices.clear()
             self._recovery_hover = False
@@ -438,25 +367,10 @@ class Workflows(QObject):
 
     @Slot("QVariantList", result=bool)
     def saveProfile(self, rows):
-        if self.bridge.closed or not self._profile_open:
+        if self.host.closed or not self._profile_open:
             return False
-        values = {}
         try:
-            for row in rows:
-                if row["kind"] in ("readonly", "stats"):
-                    continue
-                value = row["value"]
-                if row["kind"] == "number":
-                    value = None if str(value).strip() == "" else float(value)
-                    if value is not None and (not math.isfinite(value) or value < 0):
-                        raise ValueError("Enter finite, non-negative numbers, or leave unknown values empty.")
-                elif row["kind"] == "rules":
-                    value = [part.strip() for part in str(value).split(",") if part.strip()]
-                elif row["kind"] == "choice":
-                    value = str(value).strip() or None
-                elif row["kind"] != "bool":
-                    value = str(value).strip() or None
-                values[row["key"]] = value
+            values = parse_profile(rows)
         except ValueError as error:
             self._set_form_error(str(error))
             return False
@@ -538,7 +452,7 @@ class Workflows(QObject):
 
     @Slot(int)
     def selectReplayStep(self, index):
-        if self.bridge.closed:
+        if self.host.closed:
             return
         if self.match.replay.active:
             self.refresh(self.match.replay.select(int(index)))
@@ -547,7 +461,7 @@ class Workflows(QObject):
     @Slot(str, bool)
     @Slot(str, bool, float, float)
     def selectTerrain(self, terrain_id, open_info=False, anchor_x=-1.0, anchor_y=-1.0):
-        if self.bridge.closed:
+        if self.host.closed:
             return
         state = self.match.snapshot()
         if not state.registration_editable:
@@ -561,7 +475,7 @@ class Workflows(QObject):
             self._terrain_info_open = True
         cx = row["centerX"] if anchor_x < 0 else float(np.clip(anchor_x, 0.02, 0.98))
         cy = row["centerY"] if anchor_y < 0 else float(np.clip(anchor_y, 0.02, 0.98))
-        self._terrain_card_anchor = self._place_terrain_card(cx, cy)
+        self._terrain_card_anchor = place_terrain_card(cx, cy)
         self._set_form_error("")
         self.refresh()
         self.terrainLoaded.emit()
@@ -569,7 +483,7 @@ class Workflows(QObject):
     @Slot()
     @Slot(str)
     def openTerrainInfo(self, terrain_id=""):
-        if self.bridge.closed:
+        if self.host.closed:
             return
         state = self.match.snapshot()
         if not state.registration_editable:
@@ -590,7 +504,7 @@ class Workflows(QObject):
 
     @Slot()
     def closeTerrainInfo(self):
-        if self.bridge.closed:
+        if self.host.closed:
             return
         changed = False
         if self.mode == "terrain":
@@ -621,35 +535,24 @@ class Workflows(QObject):
 
     @Slot(float, float)
     def moveTerrainCard(self, x, y):
-        if not self.bridge.closed:
+        if not self.host.closed:
             self._terrain_card_anchor = (float(np.clip(x, 0.04, 0.96)), float(np.clip(y, 0.04, 0.96)))
             self.refresh()
 
     @Slot("QVariantMap", result=bool)
     @Slot("QVariantMap", str, result=bool)
     def saveTerrain(self, values, terrain_id=""):
-        if self.bridge.closed:
+        if self.host.closed:
             return False
         try:
-            label = str(values.get("label") or "").strip()
-            if not label:
-                raise ValueError("Enter a terrain label.")
-            kind = str(values.get("kind") or "").strip() or "blocking"
-            raw_height = values.get("height")
-            height_text = "" if raw_height is None else str(raw_height).strip()
-            height = 1 if kind == "obstacle" else float(height_text) if height_text else None
-            if height is not None and (not math.isfinite(height) or height < 0):
-                message = ("Enter a finite, non-negative height, or leave unknown values empty." if terrain_id else
-                           "Enter finite, non-negative numbers, or leave unknown values empty.")
-                raise ValueError(message)
-            fields = dict(label=label, kind=kind, height=height)
+            fields = parse_terrain(values, editing=bool(terrain_id))
         except ValueError as error:
             self._set_form_error(str(error))
             return False
 
         if terrain_id:
             receipt = self.match.scene_editing.update_terrain(terrain_id, fields, self.match.snapshot().source_ref)
-            feedback = f"Updated terrain {label} ({terrain_id})."
+            feedback = f"Updated terrain {fields['label']} ({terrain_id})."
         else:
             if self._terrain_form is None:
                 self._set_form_error("The terrain draft expired. Finish a new draft.")
@@ -677,7 +580,7 @@ class Workflows(QObject):
 
     @Slot(str, result=bool)
     def deleteTerrain(self, terrain_id):
-        if self.bridge.closed:
+        if self.host.closed:
             return False
         state = self.match.snapshot()
         receipt = self.match.scene_editing.delete_terrain(terrain_id, state.source_ref)
@@ -693,9 +596,9 @@ class Workflows(QObject):
 
     @Slot(str)
     def action(self, action):
-        if self.bridge.closed:
+        if self.host.closed:
             return
-        if self.bridge.offline:
+        if self.offline:
             if action == "cancel":
                 self.refresh(self.match.replay.clear())
                 return
@@ -749,7 +652,7 @@ class Workflows(QObject):
 
     @Slot(str)
     def setRecoveryTool(self, tool):
-        if not self.bridge.closed and tool in ("Points", "Rectangle", "Quad"):
+        if not self.host.closed and tool in ("Points", "Rectangle", "Quad"):
             if tool != self.recovery_tool:
                 self.recovery_vertices.clear()
             self.recovery_tool = tool
@@ -757,18 +660,18 @@ class Workflows(QObject):
 
     @Slot()
     def undoRecoveryVertex(self):
-        if not self.bridge.closed and self.recovery_vertices:
+        if not self.host.closed and self.recovery_vertices:
             self.recovery_vertices.pop()
             self.refresh()
 
     @Slot(float, float, float, float)
     def drawRecoveryRectangle(self, x0, y0, x1, y1):
-        if self.bridge.closed or self.recovery_tool != "Rectangle":
+        if self.host.closed or self.recovery_tool != "Rectangle":
             return
-        state = self.bridge.displayed_state or self.match.snapshot()
+        state = self.host.displayed_state or self.match.snapshot()
         if self.kind(state) != "recovery" or state.recovery["busy"] or state.recovery["committing"]:
             return
-        vertices = clamped_rectangle(x0, y0, x1, y1, self.bridge.display_size)
+        vertices = clamped_rectangle(x0, y0, x1, y1, self.host.display_size)
         source = transform_points(vertices, state.board.homography["inverse_matrix"])
         receipt = self.match.recovery.manual_mask(source, state.source_ref)
         if receipt.status != "rejected":
@@ -789,7 +692,7 @@ class Workflows(QObject):
                     target=view["targetUnitId"], review=view["reviewUnitId"], ready=view["hasCandidate"])
 
     def _current_press(self, press):
-        if self.bridge.closed or self.bridge.offline or not press:
+        if self.host.closed or self.offline or not press:
             return False
         rec = self.match.snapshot().recovery
         labels = rec["labels"]
@@ -835,12 +738,12 @@ class Workflows(QObject):
                 self.refresh(receipt)
                 return
         self._recovery_target = uid
-        self.bridge.notice = (
+        notice = (
             f"Reviewing {uid}: click Correct to confirm, No to search again, or redraw."
             if uid == review
             else f"Target {uid} selected. Use Points, Rectangle, or Four corners to draw a mask, then click or drag {uid} to confirm."
         )
-        self.bridge.publish_local_change()
+        self.host.publish_local_change(notice=notice)
 
     @Slot(str, str, result=bool)
     def applyCalibration(self, width, depth):
@@ -878,7 +781,7 @@ class Workflows(QObject):
                             self.recovery_vertices.pop()
                             self.refresh()
                         else:
-                            self.bridge.publish_local_change(notice="Right-click removes unfinished corners. Use Clear / Retry to clear the candidate.")
+                            self.host.publish_local_change(notice="Right-click removes unfinished corners. Use Clear / Retry to clear the candidate.")
                         return True
                     vertices = [*self.recovery_vertices, [x, y]]
                     if len(vertices) == 4:
@@ -894,7 +797,7 @@ class Workflows(QObject):
                     return True
                 if self.recovery_tool == "Rectangle":
                     if not positive:
-                        self.bridge.publish_local_change(notice="Drag with the left button to draw a rectangle, or use Clear / Retry.")
+                        self.host.publish_local_change(notice="Drag with the left button to draw a rectangle, or use Clear / Retry.")
                     return True
                 source = transform_points([x, y], state.board.homography["inverse_matrix"])
                 self.refresh(self.match.recovery.point(source, positive, state.source_ref))
@@ -927,17 +830,17 @@ class Workflows(QObject):
 
     @Slot(float, float)
     def hoverRecovery(self, x, y):
-        state = self.bridge.displayed_state or self.match.snapshot()
+        state = self.host.displayed_state or self.match.snapshot()
         hit = self.kind(state) == "recovery" and self._hits_candidate(state.recovery["preview"], x, y)
         if hit != self._recovery_hover:
             self._recovery_hover = hit
-            self.bridge.publish_local_change()
+            self.host.publish_local_change()
 
     @Slot()
     def clearRecoveryHover(self):
         if self._recovery_hover:
             self._recovery_hover = False
-            self.bridge.publish_local_change()
+            self.host.publish_local_change()
 
     @Slot("QVariantMap", float, float)
     def dropUnit(self, press, x, y):
@@ -951,15 +854,15 @@ class Workflows(QObject):
                     if press["review"]
                     else "Draw a candidate mask first, then click or drag the unit ID."
                 )
-                self.bridge.publish_local_change(notice=notice)
+                self.host.publish_local_change(notice=notice)
             return
-        state = self.bridge.displayed_state or self.match.snapshot()
+        state = self.host.displayed_state or self.match.snapshot()
         candidate = state.recovery["preview"]
         if self.kind(state) != "recovery" or candidate is None:
-            self.bridge.publish_local_change(notice="Draw a candidate mask first, then click or drag the unit ID.")
+            self.host.publish_local_change(notice="Draw a candidate mask first, then click or drag the unit ID.")
             return
         if not self._hits_candidate(candidate, x, y):
-            self.bridge.publish_local_change(notice="Drop the unit ID onto the yellow candidate mask, or click its card to confirm.")
+            self.host.publish_local_change(notice="Drop the unit ID onto the yellow candidate mask, or click its card to confirm.")
             return
         self.refresh(self.match.recovery.bind(press["uid"], press["generation"]))
 
@@ -1018,14 +921,3 @@ class Workflows(QObject):
                 cv2.polylines(rgba, [points], False, (28, 22, 14, 235), max(4, round(4.4 * scale)), cv2.LINE_AA)
                 cv2.polylines(rgba, [points], False, line_bgra, max(2, round(2.2 * scale)), cv2.LINE_AA)
             draw_numbered_vertices(rgba, points, scale, fill=line_bgra, outline=(28, 22, 14, 245))
-
-    def render_video(self, state, frame):
-        kind = self.kind(state)
-        if kind == "replay":
-            return self.replay_view.render(
-                state, self.match.replay, frame,
-                show_trays=bool(self.bridge.show_trays), show_labels=bool(self.bridge.show_labels),
-            )
-        if kind == "recalibrate":
-            return state.source_image
-        return frame
