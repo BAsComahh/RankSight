@@ -86,12 +86,20 @@ class MatchBridge(QObject):
     badgesChanged = Signal()
     consoleChanged = Signal()
     movePreviewChanged = Signal()
+    audienceOpenChanged = Signal()
+    audienceChanged = Signal()
+    audienceBadgesChanged = Signal()
 
     def __init__(self, match, parent=None):
         super().__init__(parent)
         self.match = match
         self.images = BoardImages()
         self.renderer = BoardRenderer()
+        self._audience_open = False
+        self._audience = {}
+        self._audience_viewport = self._audience_scope = None
+        self._audience_active = set()
+        self._audience_revisions = dict(videoRevision=0, overlayRevision=0, interactiveRevision=0)
         self.live = LiveSelection(match)
         self.sandbox = None
         self._sandbox_size = None
@@ -287,7 +295,7 @@ class MatchBridge(QObject):
                 self.sandbox = None
                 self.show_trays, self.show_labels, self.show_terrain = self._live_flags
                 # Both renderers publish into the same provider slots.
-                self.renderer._overlay_key = self.renderer._interactive_key = None
+                self.renderer._overlay_key = self.renderer.interactive.key = None
                 self._move_cursor = None
                 # Force retirement of any sandbox witness in the atomic signal batch.
                 self._preview_key = ()
@@ -317,6 +325,7 @@ class MatchBridge(QObject):
                 self._console = console
                 pending.append(self.consoleChanged)
 
+        self._stage_audience(state, flow_kind, pending)
         ui_state, telemetry = self._controls(state, flow_kind, calibration)
         video = dict(imageRevision=self._image_revision, imageWidth=self._display_size[0],
                      imageHeight=self._display_size[1])
@@ -503,6 +512,173 @@ class MatchBridge(QObject):
             ui_state.update(sandbox=self.sandbox.controls(), masks=False,
                             anyOverlay=self.show_trays or self.show_labels or self.show_terrain)
         return ui_state, telemetry
+
+    @Property(bool, notify=audienceOpenChanged)
+    def audienceOpen(self):
+        return self._audience_open
+
+    @Property("QVariantMap", notify=audienceChanged)
+    def audience(self):
+        return self._audience
+
+    @Property("QVariantList", notify=audienceBadgesChanged)
+    def audienceBadges(self):
+        # Keep the Repeater stable on source-only ticks.
+        return self._audience.get("badges", [])
+
+    @Slot()
+    def toggleAudience(self):
+        self.setAudienceOpen(not self._audience_open)
+
+    @Slot(bool)
+    def setAudienceOpen(self, enabled):
+        if enabled == self._audience_open or (enabled and self.closed):
+            return
+        self._audience_open = enabled
+        pending = [self.audienceOpenChanged]
+        if enabled:
+            self._stage_audience(self._snapshot, self.flow.state["kind"], pending)
+        else:
+            self._reset_audience()
+            self._audience = {}
+            self._audience_viewport = None
+            pending.extend((self.audienceChanged, self.audienceBadgesChanged))
+        for signal in pending:
+            signal.emit()
+
+    @Slot(float, float)
+    def setAudienceViewportSize(self, width, height):
+        if (not self._audience_open or not (0 < width < float("inf") and 0 < height < float("inf"))
+                or self._audience_viewport == (width, height)):
+            return
+        self._audience_viewport = width, height
+        pending = []
+        self._stage_audience(self._snapshot, self.flow.state["kind"], pending)
+        for signal in pending:
+            signal.emit()
+
+    def _reset_audience(self):
+        self._audience_scope = None
+        self._audience_video = self._audience_shared_interactive = None
+        self.renderer.reset_audience()
+        if self.sandbox:
+            self.sandbox.renderer.reset_audience()
+        for kind in tuple(self._audience_active):
+            self._audience_layer(kind, None)
+
+    def _audience_layer(self, kind, frame=None, *, share=False):
+        if share:
+            self.images.share_with_audience(kind)
+        else:
+            self.images.publish(frame, kind=f"audience_{kind}")
+        if share or frame is not None:
+            self._audience_active.add(kind)
+        else:
+            self._audience_active.discard(kind)
+        self._audience_revisions[kind + "Revision"] += 1
+
+    def _audience_replay_text(self):
+        flow = self.flow.state
+        info = flow.get("replayInfo") or {}
+        if info.get("error"):
+            return "REPLAY · Unavailable"
+        if not flow.get("steps"):
+            return "REPLAY · " + (info.get("stepText") or "No steps")
+        parts = ["REPLAY", f"Step {flow['step']}", info.get("stepLabel"),
+                 info.get("stepUnit"), info.get("stepSummary")]
+        return " · ".join(part for part in parts if part)
+
+    def _audience_live(self, state, maintenance, own_distance):
+        live = self.live
+        queries = self.match.geometry if not maintenance and live.tool != "select" else None
+        result = queries.result if queries and queries.result_current(state) else None
+        updated, frame = self.renderer.audience_overlay(
+            state, trays=self.show_trays, labels=self.show_labels, terrain=self.show_terrain,
+            focus=frozenset() if maintenance else focus_units(live.unit_id, live.target_id, result),
+            clear_ids=clear_targets(result),
+        )
+        if updated:
+            self._audience_layer("overlay", frame)
+        if own_distance:
+            updated, frame = self.renderer.render_interactive(
+                state, selected=live.object_id(state, live.unit_id), target=live.object_id(state, live.target_id),
+                queries=queries, trays=self.show_trays, viewport=self._audience_viewport, audience=True,
+            )
+            if updated:
+                self._audience_layer("interactive", frame)
+        elif not maintenance and self._audience_shared_interactive != self._interactive_revision:
+            self._audience_layer("interactive", share=self._has_interactive)
+            self._audience_shared_interactive = self._interactive_revision
+        return self.renderer.audience_badges
+
+    def _audience_sandbox(self, scene):
+        selection = self.sandbox
+        renderer = selection.renderer
+        updated, frame = renderer.overlay(
+            scene, self.show_trays, self.show_labels, self.show_terrain, selection.dragging,
+            focus=focus_units(selection.unit_id, selection.target_id, scene.result), audience=True,
+        )
+        if updated:
+            self._audience_layer("overlay", frame)
+        updated, frame = renderer.interactive(scene, selection, audience=True, viewport=self._audience_viewport)
+        if updated:
+            self._audience_layer("interactive", frame)
+        return renderer.audience.badges
+
+    def _stage_audience(self, state, flow_kind, pending):
+        """Project the already staged operator snapshot without advancing any clock."""
+        if not self._audience_open:
+            return
+        setup = not self.offline and state.stage not in ("playback", "recalibrate")
+        recalibrating = state.stage == "recalibrate" or flow_kind == "recalibrate"
+        mode = ("registration" if setup else "replay" if flow_kind == "replay"
+                else "what_if" if self.sandbox else "live")
+        maintenance = mode == "live" and (recalibrating or flow_kind in ("recovery", "debug")
+                                          or self.flow.state.get("profileOpen", False))
+        own_distance = (mode == "live" and not maintenance and self.live.tool == "distance"
+                        and self._audience_viewport != self.live.viewport_size)
+        scope = mode, maintenance, recalibrating, own_distance
+        if scope != self._audience_scope:
+            self._reset_audience()
+            self._audience_scope = scope
+
+        frame = state.source_image if setup else state.current.frame if recalibrating else None
+        size = frame.shape[1::-1] if frame is not None else self._display_size
+        if self._audience_video != self._image_revision:
+            self._audience_layer("video", frame, share=frame is None)
+            self._audience_video = self._image_revision
+
+        badges, text = [], ""
+        if mode == "replay":
+            text = self._audience_replay_text()
+            badges = self.flow.replay_view.badges
+        elif mode == "what_if":
+            text = "WHAT-IF · Tactical preview"
+            badges = self._audience_sandbox(state.what_if)
+        elif mode == "live":
+            badges = self._audience_live(state, maintenance, own_distance)
+
+        selected = target = ""
+        hud, distance = {}, {}
+        if mode in ("live", "what_if") and not maintenance:
+            data = self._console
+            selected, target = data["unitId"], data["targetId"]
+            if data["tool"] == "distance" and data["query"]["showDistance"]:
+                distance = data["query"]
+            elif data["selected"] and data["tool"] in ("select", "distance") and not data.get("dragging", False):
+                hud = {key: data[key] for key in (
+                    "unitId", "side", "pointsText", "name", "classification", "statusTags", "stats",
+                    "rulesSummary", "cardX", "cardY", "anchorX", "anchorY", "centerX", "centerY", "hasPosition",
+                )}
+        view = dict(mode=mode, badgeText=text, showBadge=bool(text), boardWidth=size[0], boardHeight=size[1],
+                    viewport=self._audience_viewport, selected=selected, target=target, hud=hud, distance=distance,
+                    badges=badges if self.show_labels else [], hasOverlay="overlay" in self._audience_active,
+                    hasInteractive="interactive" in self._audience_active, **self._audience_revisions)
+        if view != self._audience:
+            if view["badges"] != self.audienceBadges:
+                pending.append(self.audienceBadgesChanged)
+            self._audience = view
+            pending.append(self.audienceChanged)
 
     def _stage_sandbox(self, state, pending):
         selection = self.sandbox
@@ -1275,6 +1451,7 @@ class MatchBridge(QObject):
 
     @Slot()
     def close(self):
+        self.setAudienceOpen(False)
         self.clock.close()
 
     def _shutdown_display(self):

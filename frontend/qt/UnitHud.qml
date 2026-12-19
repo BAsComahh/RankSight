@@ -387,16 +387,20 @@ Item {
         }
     }
 
-    FloatingHudCard {
+    UnitBriefCard {
         id: brief
         objectName: "unitInformation"
         visible: hud.viewData.tool === "select" || (hud.viewData.tool === "distance" && !hud.viewData.query.showDistance)
-        width: 274
-        height: information.implicitHeight + 20
+        viewData: hud.viewData
+        showInfoButton: !hud.offline && !hud.whatIf
+        profileOpen: flow.state.profileOpen
+        onInfoRequested: {
+            if (flow.state.profileOpen && !hud.sidebarOpen) hud.sidebarRequested()
+            else flow.open("profile")
+        }
         imageRect: hud.imageRect
         stripeColor: hud.sideColor
         scale: hud.menuScale
-        activeBorderWidth: 1.5
         onVisibleChanged: {
             if (visible && !dragging) {
                 x = hud.targetCardX
@@ -408,150 +412,6 @@ Item {
         onYChanged: leader.requestPaint()
         onHeightChanged: leader.requestPaint()
         onMoved: (x, y) => ui.moveUnitCard(x, y)
-
-        ColumnLayout {
-            id: information
-            z: 1
-            anchors.fill: parent
-            anchors.leftMargin: 17
-            anchors.rightMargin: 11
-            anchors.topMargin: 10
-            anchors.bottomMargin: 10
-            spacing: 7
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                Text {
-                    text: hud.viewData.unitId
-                    color: Theme.canvasGlassInk
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: Theme.textLg
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                }
-                Rectangle {
-                    visible: (hud.viewData.pointsText || "").length > 0
-                    implicitWidth: ptsTxt.implicitWidth + 10
-                    implicitHeight: 19
-                    radius: height / 2
-                    color: Theme.canvasGlassSubtle
-                    Text {
-                        id: ptsTxt
-                        anchors.centerIn: parent
-                        text: hud.viewData.pointsText || ""
-                        color: Theme.canvasGlassInkSecondary
-                        font.family: Theme.fontMono
-                        font.pixelSize: Theme.textXs
-                    }
-                }
-                Item { Layout.fillWidth: true }
-                Button {
-                    id: quickEdit
-                    hoverEnabled: true
-                    objectName: "hudInfoButton"
-                    visible: !hud.offline && !hud.whatIf
-                    implicitWidth: editLabel.implicitWidth + 14
-                    implicitHeight: 23
-                    onClicked: {
-                        if (flow.state.profileOpen && !hud.sidebarOpen) hud.sidebarRequested()
-                        else flow.open("profile")
-                    }
-                    Accessible.name: "Open unit details and attribute editor in sidebar"
-                    ConsoleToolTip {
-                        host: quickEdit
-                        showing: quickEdit.hovered
-                        text: quickEdit.Accessible.name
-                        delay: 400
-                        canvasStyle: true
-                    }
-                    background: Rectangle {
-                        radius: Theme.radiusSm
-                        color: flow.state.profileOpen ? Theme.canvasSelectionSoft
-                               : quickEdit.hovered ? Theme.canvasGlassHover : Theme.canvasGlassSubtle
-                        border.color: flow.state.profileOpen || quickEdit.visualFocus
-                                      ? Theme.overlaySelection : Theme.canvasGlassBorder
-                    }
-                    contentItem: Text {
-                        id: editLabel
-                        text: "Info"
-                        font.family: Theme.fontBody
-                        font.pixelSize: Theme.textXs
-                        font.weight: Font.DemiBold
-                        color: flow.state.profileOpen
-                               ? Theme.overlaySelection : Theme.canvasGlassInkSecondary
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-            }
-
-            ColumnLayout {
-                visible: (hud.viewData.name || "").length > 0 || (hud.viewData.classification || "").length > 0
-                Layout.fillWidth: true
-                spacing: 1
-                Text {
-                    visible: (hud.viewData.name || "").length > 0
-                    text: hud.viewData.name || ""
-                    color: Theme.canvasGlassInk
-                    font.pixelSize: Theme.textSm
-                    font.weight: Font.DemiBold
-                    Layout.fillWidth: true
-                    elide: Text.ElideRight
-                }
-                Text {
-                    visible: (hud.viewData.classification || "").length > 0
-                    text: hud.viewData.classification || ""
-                    color: Theme.canvasGlassInkSecondary
-                    font.pixelSize: Theme.textXs
-                    Layout.fillWidth: true
-                    elide: Text.ElideRight
-                }
-            }
-
-            Flow {
-                visible: (hud.viewData.statusTags || []).length > 0
-                Layout.fillWidth: true
-                spacing: 4
-                Repeater {
-                    model: hud.viewData.statusTags || []
-                    Rectangle {
-                        required property string modelData
-                        implicitWidth: stTxt.implicitWidth + 10
-                        implicitHeight: 18
-                        radius: height / 2
-                        color: Theme.canvasGlassSubtle
-                        Text {
-                            id: stTxt
-                            anchors.centerIn: parent
-                            text: modelData
-                            color: modelData === "Wavering" ? Theme.canvasDanger : Theme.canvasWarning
-                            font.pixelSize: Theme.textXs
-                            font.weight: Font.DemiBold
-                        }
-                    }
-                }
-            }
-
-            // Kings of War army-list horizontal stat row (Sp Me Sh De US Att Ne Ht)
-            StatStrip {
-                Layout.fillWidth: true
-                canvasStyle: true
-                compact: true
-                stats: hud.viewData.stats || []
-            }
-
-            Text {
-                visible: (hud.viewData.rulesSummary || "").length > 0
-                text: hud.viewData.rulesSummary || ""
-                color: Theme.canvasGlassInkSecondary
-                font.pixelSize: Theme.textXs
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
-            }
-        }
     }
 
     Item {

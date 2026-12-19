@@ -8,6 +8,7 @@ from frontend.arguments import match_options, video_parser
 def main():
     parser = video_parser(__doc__)
     parser.add_argument("--offline", type=str, help="Read-only portable offline result directory")
+    parser.add_argument("--audience", action="store_true", help="Open the read-only audience window")
     args = parser.parse_args()
     if args.offline and args.registration_archive is not None:
         parser.error("--offline uses the saved result roster and cannot be combined with --registration")
@@ -22,13 +23,14 @@ def main():
     try:
         app = QGuiApplication(sys.argv[:1])
         result = vars(args).pop("offline")
+        audience = vars(args).pop("audience")
         if result:
             from application.offline_view import OfflineViewer
 
             match = OfflineViewer(args.video, result)
         else:
             match = MatchApplication(args.video, **match_options(args))
-        engine, bridge = create_window(app, match, preview_width=args.preview_width)
+        engine, bridge = create_window(app, match, preview_width=args.preview_width, open_audience=audience)
         try:
             return app.exec()
         finally:

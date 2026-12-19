@@ -99,7 +99,12 @@ ApplicationWindow {
     color: Theme.bgCanvas
     font.family: Theme.fontBody
     font.pixelSize: Theme.textMd
-    onClosing: ui.close()
+    AudienceWindow { id: audienceWindow }
+    onClosing: {
+        ui.setAudienceOpen(false)
+        audienceWindow.hide()
+        ui.close()
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -158,9 +163,13 @@ ApplicationWindow {
                 }
 
                 Text {
-                    visible: !modes.registration || window.width >= 1000
+                    // Consume only the space left by actions, including Cancel + Esc.
+                    Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: modes.playbackStage && s.offline && !modes.replay
+                    Layout.preferredWidth: 0
+                    textFormat: Text.PlainText
+                    text: modes.registration && window.width < 1000 ? ""
+                          : modes.playbackStage && s.offline && !modes.replay
                           ? "Offline result" : window.badgeStyle.subtitle
                     color: Theme.ink
                     font.family: Theme.fontDisplay
@@ -169,7 +178,21 @@ ApplicationWindow {
                     elide: Text.ElideRight
                 }
 
-                Item { Layout.fillWidth: true }
+                ConsoleButton {
+                    objectName: "toggleAudience"
+                    readonly property bool compact: window.width < 1000
+                    text: compact ? "" : "Audience"
+                    iconKind: "audience"
+                    variant: "ghost"
+                    active: ui.audienceOpen
+                    implicitHeight: 30
+                    implicitWidth: compact ? 30 : implicitContentWidth + 20
+                    leftPadding: compact ? 0 : 10
+                    rightPadding: leftPadding
+                    tooltipText: active ? "Hide audience window" : "Show audience window"
+                    Accessible.name: tooltipText
+                    onClicked: ui.toggleAudience()
+                }
 
                 component LayoutToggle: ConsoleButton {
                     implicitWidth: 30

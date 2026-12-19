@@ -47,11 +47,11 @@ A／B 类型列表使用最小 48 px 高的紧凑条目，上方优先显示兵�
 8. 点 Distance／D 再点第二个单位，最近点之间显示带端帽的卷尺。得出距离后收起左卡，连线中点旁分两行显示英寸和毫米；等待或失败原因及 Done 留在控制栏。Live 的 LOS／L 在观察者托盘四周显示方向箭头，点其中一个作为本次查询的正面，即可同时查看所有敌方托盘。可随时换箭头，暂停时也会重新计算；在画布或 Live Units 点另一个单位会切换观察者并要求重选正面，点同一单位保留查询。按住箭头跨越多次观测，松开时仍使用按下那一刻的方向。绿色托盘与证据线表示可见，红色托盘表示遮挡，灰色托盘表示缺有效 Height，琥珀色表示不确定。场景缺少有效托盘时，候选可见敌军显示为琥珀色并隐藏证据线；已判定遮挡的敌军仍显示红色。LOS 期间隐藏信息卡和引线，四个方向箭头保留。底部 40 px 单行栏显示摘要和 Done，悬停预览结果和观测时间。Distance 的两个端点以及 LOS、Move 的全场托盘若明确待审，会按 ID 汇总警告。Move 也会提示其他 Yielding 单位。LOS、Distance 和 Move 有明细或警告时，点 Details 可滚动查看、选择和复制全文。按 Esc 先关闭明细，再按一次退出工具。使用遮挡态的 LOS 目标保留结果颜色和填充，边框改为虚线；Distance 在底栏标示遮挡态并提供警告。Move／V 默认 Advance，用四箭头临时指定正面，隐藏信息卡和引线。底栏向上展开七种命令，切换命令保留正面，换单位保留命令并重选正面。Details 按单位、命令和查询轮次区分结果，同轮刷新等待时保留上次明细和观测时间。悬停青色区域可看浅色目的托盘、亮色正面、路径和转向点。Change Facing 按指针方向选择，中心 10 mm 内吸附初始方向。遮挡态标示 occluded，场景缺少托盘时显示 incomplete 及琥珀色虚线轮廓。每段直线的可落地区间连续，转向站和角度采用有限采样。默认按 12.7 mm 设站，7.5° 扫描并在突变处细分至 3.75°。Advance 默认每个位置与朝向格只扩展一个二转站，未着色区域可能有漏采路径。工作线程打包的只读 `SpanBatch` 直接用于批量投影，每个凸多边形独立填入并集。悬停优先选择包含指针的托盘，再比较中心距离、路径长度和转向次数，只还原胜出区间的路径。空区间时不显示悬停托盘。预览不移动正式单位，不写历史。Charge 延后，Offline 仅提供 Distance。
 9. Done／Esc 退出当前工具，保留单位选择；Select 模式下 Esc、Clear selection、Q／Space 或点空白清除选择。mask／托盘开关独立于选择状态。菜单、查询和信息展示期间源播放／追踪／历史继续；Distance 和 LOS 随最新几何更新。Live Move 首次选正面时固定场景，`Observed` 显示该次托盘观测时间。换命令、换正面或短暂遮挡时，箭头和范围仍基于原托盘。退出、换单位、修改规则资料、B08 或 Reset 释放快照，重开取最新观测。等待新结果时，40 px 单行底栏显示查询状态，已打开的 Details 保留同轮上次结果及其观测时间。
 
-Live 和 What-if 的 `LiveConsole` 与画布浮卡在两种主题下均使用深色半透明底。查询栏悬浮在舞台底部，避开右侧面板，显隐不改变棋盘位置或尺寸。命令和 Details 向上展开。未来 D33 观众窗口不显示此操作栏。
+Live 和 What-if 的 `LiveConsole` 与画布浮卡在两种主题下均使用深色半透明底。查询栏悬浮在舞台底部，避开右侧面板，显隐不改变棋盘位置或尺寸。命令和 Details 向上展开。D33 观众窗口不显示此操作栏。
 
 图层开关实底表示开启，空底表示关闭。Live Units、单位资料、Virtual units 和注册面板宽度统一为 300 px，窗口宽度小于 1000 px 时为 276 px。注册完成后显示 `Saved` 状态。在线 Replay、Recovery 和 What-if 用 `Back to Live` 返回，离线 History 用 `Back to Timeline` 返回。Replay／History 顶栏以英寸显示位移，悬停可查完整摘要（含毫米及已记录在摘要中的转角）。`Reset sandbox` 仅重置沙盘，`Reset` 重置整场比赛。
 
-Live 控制台沿用 [半环原型](../../docs/ui-archive/unit-radial-console.html)和[用户设计截图](../../docs/ui-archive/unit-info-reference.png)的布局。点 `Info` 或 `Unit information` 时，在舞台右侧停靠展开 `UnitInfoPanel`（优先覆盖右侧黑边、空间不足时再左移或压缩棋盘；内含共享横排属性条、完整军表只读详情、A／B 分段阵营选择、多行自动换行特殊规则与自定义下拉／复选控件，并随当前选中单位自动切换，关闭或 `Esc` 后恢复原有右侧提示栏）；2026-11-13 接入的其余辅助流程包括：Correct 或 Recover units 进入隔离恢复，操作对齐注册页，支持 `Points`（正／负点）、`Rectangle`（半透明拖拽）与 `Four corners`（四点凸四边形，右键／`Ctrl+Z` 撤未完成顶点）生成黄色候选，并使用统一的图层开关；右侧 `RecoveryPanel` 使用独立列表信号保持拖拽稳定，支持直接点击原 ID 卡片、拖到候选上（悬停绿框高亮）或点击工具栏 `Confirm <ID>` 确认，自动候选仍支持 `Correct`／`No`，`Clear / Retry`／`Back to Live` 保留原追踪。候选时间显示在工具栏，确认等待核心完成对齐后生效；自动搜索要求每个邻体的双向重叠比例及占用并集占候选的比例均严格 `< 0.20`，消融参数 `--auto-recovery-overlap 0.0` 恢复单像素拒绝。写回前裁去轻微贴边重叠，实质重叠则提示具体冲突单位并保留当前候选草稿。B08 的 Recalibrate 在连续原视频上选择四角并提交尺寸，Back to Live 保留原标定；注册期保存的地形会在舞台中按类别半透明绘制；`···` 菜单中的 Debug snapshot 在播放期暂停源时钟与结果接纳、显示当前叠加层以导出对齐帧、mask 与托盘诊断包。Replay 替换主画面为深色毫米棋盘，顶部与工具栏清晰显示 `REPLAY` 徽标、当前步数、时间轴滑块（支持直接点击／拖拽跳步、按阵营着色的步骤刻度及悬停／拖拽预览）、`Overlays`／`Trays`／`Labels` 开关、时间戳、标定版本及无位置单位提示；Previous／Next 或 A／D 切步，Refresh 保持事件，Back to Live／Esc 返回最新实况。上述流程中 tick、追踪和历史继续；独立观众窗口仍待实现。
+Live 控制台沿用 [半环原型](../../docs/ui-archive/unit-radial-console.html)和[用户设计截图](../../docs/ui-archive/unit-info-reference.png)的布局。点 `Info` 或 `Unit information` 时，在舞台右侧停靠展开 `UnitInfoPanel`（优先覆盖右侧黑边、空间不足时再左移或压缩棋盘；内含共享横排属性条、完整军表只读详情、A／B 分段阵营选择、多行自动换行特殊规则与自定义下拉／复选控件，并随当前选中单位自动切换，关闭或 `Esc` 后恢复原有右侧提示栏）；2026-11-13 接入的其余辅助流程包括：Correct 或 Recover units 进入隔离恢复，操作对齐注册页，支持 `Points`（正／负点）、`Rectangle`（半透明拖拽）与 `Four corners`（四点凸四边形，右键／`Ctrl+Z` 撤未完成顶点）生成黄色候选，并使用统一的图层开关；右侧 `RecoveryPanel` 使用独立列表信号保持拖拽稳定，支持直接点击原 ID 卡片、拖到候选上（悬停绿框高亮）或点击工具栏 `Confirm <ID>` 确认，自动候选仍支持 `Correct`／`No`，`Clear / Retry`／`Back to Live` 保留原追踪。候选时间显示在工具栏，确认等待核心完成对齐后生效；自动搜索要求每个邻体的双向重叠比例及占用并集占候选的比例均严格 `< 0.20`，消融参数 `--auto-recovery-overlap 0.0` 恢复单像素拒绝。写回前裁去轻微贴边重叠，实质重叠则提示具体冲突单位并保留当前候选草稿。B08 的 Recalibrate 在连续原视频上选择四角并提交尺寸，Back to Live 保留原标定；注册期保存的地形会在舞台中按类别半透明绘制；`···` 菜单中的 Debug snapshot 在播放期暂停源时钟与结果接纳、显示当前叠加层以导出对齐帧、mask 与托盘诊断包。Replay 替换主画面为深色毫米棋盘，顶部与工具栏清晰显示 `REPLAY` 徽标、当前步数、时间轴滑块（支持直接点击／拖拽跳步、按阵营着色的步骤刻度及悬停／拖拽预览）、`Overlays`／`Trays`／`Labels` 开关、时间戳、标定版本及无位置单位提示；Previous／Next 或 A／D 切步，Refresh 保持事件，Back to Live／Esc 返回最新实况。除 Debug 主动暂停外，播放期辅助流程保持视频源、追踪和历史运行。
 
 右侧 A／B 列表显示在场单位的跟踪状态，并在待审核时标明候选。选择列表单位只是查看信息，不确认恢复，也不重新绑定；侧栏底部另提供进入恢复视图的快捷按钮。信息卡和视频单位名不重复显示这些标签，后端来源及规则警告保留。
 
@@ -98,9 +98,15 @@ Live 和 What-if 选中单位及 Distance 双端保持全亮。LOS 纳入观察�
 | Correct / Recover units | 矫正选中实例／打开恢复流程 |
 | Remove / Restore | Live Units 悬停或键盘聚焦显示 ×，需确认移除，可恢复。沙盘名单悬停、选中或 Tab 聚焦显示移除图标，包括 No pose 行。Space 激活焦点按钮，Delete／Backspace 优先移除该行，否则移除所选单位。半环也可临时移除，支持撤回 |
 
+### 观众窗口
+
+启动时追加 `--audience`（也支持 `--offline RESULT --audience`），或点顶栏 **Audience**。宽度不足 1000 px 时按钮只显示屏幕图标。将 **RankSight - Audience** 拖到副屏或用 OBS 窗口采集。`F11` 或双击画面切换全屏，`Esc` 退出全屏。关闭观众窗口不影响比赛，关闭控制台会同时退出。
+
+`AudienceWindow.qml` 在注册时只播原图，之后跟随 Live／Replay／What-if 或 Timeline／History。回放显示紫色步骤角标，推演显示品红角标。维护期间只显示已提交的拉正棋盘，Debug 随源暂停。观众看不到 Masks、候选、草稿和操作控件。`UnitBriefCard.qml` 在两窗共用，观众端关闭 Info 与拖动，保留 Select 和未完成 Distance 的信息卡及引线。详见[展示边界](../../docs/frontend/audience-window-design.md)。
+
 ### 窗口与发布边界
 
-`frontend.qt.window.create_window(qgui_app, match, visible=True, preview_width=960)` 接管传入的比赛应用并返回 `(engine, bridge)`。调用方保留两者，退出时用 `destroy_window(engine, bridge)` 先停表，再在上下文对象仍有效时销毁 QML。加载失败也释放应用。窗口关闭、`aboutToQuit` 与调用方可以重复调用 `bridge.close()`。
+`frontend.qt.window.create_window(qgui_app, match, visible=True, preview_width=960, open_audience=False)` 接管传入的比赛应用并返回 `(engine, bridge)`。调用方保留两者，退出时用 `destroy_window(engine, bridge)` 先停表，再在上下文对象仍有效时销毁 QML。`visible=False` 时两个窗口都不显示。加载失败也释放应用。窗口关闭、`aboutToQuit` 与调用方可以重复调用 `bridge.close()`。
 
 `match_clock.py` 在 Qt 主线程维护一个 15 ms 定时器。首次桌角检测和发布早于定时器启动。`bridge.advance()` 和定时器走同一入口，每次调用一次 `match.tick()`，再接收桌角结果并发布。源播放进度、模型工作与历史记录仍归应用管理。离线直接跳转会同步更新当前几何查询。
 
@@ -109,6 +115,7 @@ Live 和 What-if 选中单位及 Distance 双端保持全亮。LOS 纳入观察�
 | `ui.uiState` | 控件或面板值改变。目录、进度、A／B 名单、名牌、控制台与 Move 预览另有独立信号。 |
 | `ui.video` | 新视频、回放画面或推演定帧，提供版本和宽高。点击仍核对实际画面 URL 中的版本。 |
 | `ui.overlay`、`ui.interactive` | 各自的图层版本与可用性。后台叠加完成和暂停时返回的查询均可单独更新。 |
+| `ui.audienceOpen`、`ui.audience`、`ui.audienceBadges` | 观众开关、只读画面和名牌。独立视口驱动卷尺缩放，不额外推进比赛或确认帧。 |
 | `ui.telemetry` | 源、观测和几何时间、离线请求位置与观测说明、状态提示和错误。相同视频帧内也可更新进度条。 |
 | `flow.state`、`flow.fields` 及各列表 | 辅助流程、资料表单和列表分别通知。重新加载资料或地形时才填入编辑值。 |
 

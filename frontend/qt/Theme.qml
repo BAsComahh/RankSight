@@ -73,12 +73,23 @@ QtObject {
     readonly property color inkOnAccent: "#1d1405"
     readonly property color selection: dark ? "#ffc94d" : "#885304"
 
+    // Fixed broadcast palette, independent of the console theme.
+    readonly property color bgAudience: "#000000"
+    readonly property color audienceSideA: "#4ca6e0"
+    readonly property color audienceSideB: "#fa8290"
+    readonly property color audienceReplayAccent: "#c49bff"
+    readonly property color audienceReplayBorder: "#5c4590"
+    readonly property color audienceWhatIfAccent: "#e879f9"
+    readonly property color audienceWhatIfBorder: "#703382"
+    readonly property color audienceTextPrimary: canvasGlassInk
+    readonly property color audienceTextSecondary: canvasGlassInkSecondary
+
     // Side A (Blue) & Side B (Crimson)
-    readonly property color sideA: dark ? "#4ca6e0" : "#1c6094"
+    readonly property color sideA: dark ? audienceSideA : "#1c6094"
     readonly property color sideASoft: dark ? "#173145" : "#e2eff9"
     readonly property color sideABorder: dark ? "#336c94" : "#9cc5e5"
 
-    readonly property color sideB: dark ? "#fa8290" : "#ae283e"
+    readonly property color sideB: dark ? audienceSideB : "#ae283e"
     readonly property color sideBSoft: dark ? "#3a1c22" : "#fbe6e9"
     readonly property color sideBBorder: dark ? "#8c3d47" : "#eaa3ac"
 
@@ -131,16 +142,16 @@ QtObject {
     readonly property color modeLiveSoft: dark ? "#123026" : "#e0f4eb"
     readonly property color modeLiveBorder: dark ? "#24644d" : "#97d5ba"
 
-    readonly property color modeWhatIf: dark ? "#e879f9" : "#9621a7"
+    readonly property color modeWhatIf: dark ? audienceWhatIfAccent : "#9621a7"
     readonly property color modeWhatIfDot: dark ? "#d946ef" : "#c026d3"
     readonly property color modeWhatIfSoft: dark ? "#2e1736" : "#f9e8fc"
-    readonly property color modeWhatIfBorder: dark ? "#703382" : "#df9ee8"
+    readonly property color modeWhatIfBorder: dark ? audienceWhatIfBorder : "#df9ee8"
 
     // Replay uses violet to keep amber exclusive to selection and focus.
-    readonly property color modeReplay: dark ? "#c49bff" : "#7444d0"
+    readonly property color modeReplay: dark ? audienceReplayAccent : "#7444d0"
     readonly property color modeReplayDot: dark ? "#a979f2" : "#8656e0"
     readonly property color modeReplaySoft: dark ? "#251b38" : "#efe8fd"
-    readonly property color modeReplayBorder: dark ? "#5c4590" : "#c5b1f2"
+    readonly property color modeReplayBorder: dark ? audienceReplayBorder : "#c5b1f2"
 
     readonly property color modeRecovery: dark ? "#f472b6" : "#be185d"
     readonly property color modeRecoveryDot: dark ? "#ec4899" : "#db2777"

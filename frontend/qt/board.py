@@ -1,5 +1,6 @@
 """Owned Qt images and decoupled video / async mask-overlay / fast interactive rendering."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
@@ -71,7 +72,7 @@ TERRAIN_KIND_BGR = {
     "decorative": (162, 174, 184),
 }
 
-# Unified high-contrast selection highlight (Amber #ffc94d in BGR), distinct from side A blue / side B red
+# Unified high-contrast selection highlight (Amber in BGR), distinct from side A blue / side B red
 SELECTION_BGR = (77, 201, 255)
 _TARGET_BGR = (153, 211, 54)
 
@@ -338,13 +339,14 @@ def draw_corner_brackets(frame, x, y, right, bottom, color, thickness, span):
 def badge_dict(box, width, height, label, dot_bgr, border_bgr, *, kind="unit", object_id=-1, unit_id="",
                name="", active=False, unconfirmed=False, opacity=1., unit_box=None):
     return {
-        "x": box[0] / width,
-        "y": box[1] / height,
-        "w": (box[2] - box[0]) / width,
-        "h": (box[3] - box[1]) / height,
+        "x": float(box[0] / width),
+        "y": float(box[1] / height),
+        "w": float((box[2] - box[0]) / width),
+        "h": float((box[3] - box[1]) / height),
         "text": str(label),
-        "unitBounds": [unit_box[0] / width, unit_box[1] / height,
-                       unit_box[2] / width, unit_box[3] / height] if unit_box is not None else [],
+        # Replay bounds may be NumPy scalars, which QML cannot use as numbers.
+        "unitBounds": [float(v / dim) for v, dim in zip(unit_box, (width, height, width, height))]
+                      if unit_box is not None else [],
         "fullText": f"{unit_id} · {name}" if unit_id and name and name != unit_id else str(label),
         "opacity": opacity,
         "dot": bgr_hex(dot_bgr) if dot_bgr is not None else "",
@@ -543,11 +545,12 @@ class BoardImages(QQuickImageProvider):
         super().__init__(QQuickImageProvider.Image)
         self._lock = Lock()
         self._empty = _empty_argb()
-        self._images = {"video": self._empty, "overlay": self._empty, "interactive": self._empty}
+        self._images = {key: self._empty for key in ("video", "overlay", "interactive")}
+        self._images.update({f"audience_{key}": QImage() for key in self._images})
 
     def publish(self, frame, kind="video"):
         if frame is None:
-            image = self._empty
+            image = QImage() if kind.startswith("audience_") else self._empty
         elif isinstance(frame, QImage):
             image = QImage(frame)
         else:
@@ -558,12 +561,22 @@ class BoardImages(QQuickImageProvider):
         with self._lock:
             self._images[kind] = image
 
-    def requestImage(self, image_id, size, requested_size):
-        kind = image_id.split("/", 1)[0]
-        if kind not in self._images:
-            kind = "video"
+    def share_with_audience(self, kind):
         with self._lock:
-            return QImage(self._images[kind])
+            self._images[f"audience_{kind}"] = QImage(self._images[kind])
+
+    def requestImage(self, image_id, size, requested_size):
+        with self._lock:
+            kind = image_id.partition("/")[0]
+            if kind.isdecimal():  # Original image://match/<revision> URLs.
+                kind = "video"
+            return QImage(self._images[kind]) if kind in self._images else QImage()
+
+
+class _InteractiveCache:
+    def __init__(self):
+        self.key = self.bounds_key = self.selection = self.target = None
+        self.query_layers = QueryLayers()
 
 
 class BoardRenderer:
@@ -573,12 +586,29 @@ class BoardRenderer:
         self._future = None
         self._closed = False
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qt-overlay")
-        self._bounds_key = None
-        self._selection = self._target = None
-        self._interactive_key = None
+        self.interactive = _InteractiveCache()
+        self.reset_audience()
         self.badges = []
         self.hit_units = None
-        self.query_layers = QueryLayers()
+
+    def reset_audience(self):
+        self.audience_interactive = _InteractiveCache()
+        self.audience_badges = []
+        self._audience_overlay_key = None
+
+    def audience_overlay(self, state, *, trays, labels, terrain, focus, clear_ids):
+        # B08 still has the committed calibration and rectified observation.
+        if state.stage == "recalibrate":
+            state = replace(state, stage="playback", mode="live")
+        options = dict(selected=None, masks=False, trays=trays, labels=labels, terrain=terrain,
+                       selected_terrain=None, focus=focus, clear_ids=clear_ids)
+        key = self.overlay_key(state, **options)
+        if key == self._audience_overlay_key:
+            return False, None
+        # The operator may still be displaying a masked result from an older intent.
+        layer, self.audience_badges = _bake_static_overlay(state, state.current.frame.shape[1::-1], **options)
+        self._audience_overlay_key = key
+        return True, layer
 
     def close(self):
         if self._closed:
@@ -706,11 +736,12 @@ class BoardRenderer:
         self._start_pending()
         return True, rgba
 
-    def _selection_bounds(self, state, selected, target):
+    @staticmethod
+    def _selection_bounds(cache, state, selected, target):
         size = state.current.frame.shape[1::-1]
         key = (state.source_ref.generation, state.current.view_revision, selected, target, size, state.stage, state.mode)
-        if key != self._bounds_key:
-            self._selection = self._target = None
+        if key != cache.bounds_key:
+            cache.selection = cache.target = None
             prediction = state.current.prediction
             if prediction is not None and state.stage == "playback" and (selected is not None or target is not None):
                 for object_id, mask in zip(prediction["object_ids"], prediction["masks"]):
@@ -727,14 +758,15 @@ class BoardRenderer:
                                 bounds = (min(bounds[0], left), min(bounds[1], top),
                                           max(bounds[2], right), max(bounds[3], bottom))
                             if object_id == selected:
-                                self._selection = bounds
+                                cache.selection = bounds
                             else:
-                                self._target = bounds
-            self._bounds_key = key
+                                cache.target = bounds
+            cache.bounds_key = key
 
     def render_interactive(self, state, *, selected, target=None, queries=None, trays=True,
-                           corners=(), points=(), flow=None, temporary_facing=False, viewport=None):
+                           corners=(), points=(), flow=None, temporary_facing=False, viewport=None, audience=False):
         """Lightweight vector / corner / query overlay built only when interactive inputs change."""
+        cache = self.audience_interactive if audience else self.interactive
         flow_key = flow.interactive_key(state) if flow is not None else None
         # Live tools own facing even before their first current result arrives.
         has_fronts = bool(trays and state.current.prediction is not None and state.rules.fronts
@@ -760,41 +792,41 @@ class BoardRenderer:
             state.board.calibration_version,
             flow_key,
         )
-        if key == self._interactive_key:
+        if key == cache.key:
             return False, None
-        self._interactive_key = key
+        cache.key = key
 
         base_frame = state.source_image if (flow is not None and flow.kind(state) == "recalibrate") else state.current.frame
         width, height = base_frame.shape[1::-1]
         scale = max(1.0, height / 720.0)
-        self._selection_bounds(state, selected, target)
+        self._selection_bounds(cache, state, selected, target)
 
         has_prompts = state.stage == "register" and bool(state.registration_prompts)
         has_corners = state.stage == "table" and (bool(corners) or bool(points))
         has_flow = flow is not None and flow.has_interactive(state)
 
-        if not (self._selection or self._target or has_fronts or has_prompts or has_corners or has_query or has_flow):
+        if not (cache.selection or cache.target or has_fronts or has_prompts or has_corners or has_query or has_flow):
             return True, None
 
         rgba = np.zeros((height, width, 4), np.uint8)
 
-        if self._selection is not None:
-            x, y, right, bottom = self._selection
+        if cache.selection is not None:
+            x, y, right, bottom = cache.selection
             pad = max(5, round(5.5 * scale))
             bx1, by1, bx2, by2 = x - pad, y - pad, right + pad, bottom + pad
             cv2.rectangle(rgba, (bx1, by1), (bx2, by2), (14, 22, 28, 235), max(4, round(5.0 * scale)), cv2.LINE_AA)
             cv2.rectangle(rgba, (bx1, by1), (bx2, by2), (*SELECTION_BGR, 255), max(2, round(2.0 * scale)), cv2.LINE_AA)
             draw_corner_brackets(rgba, bx1, by1, bx2, by2, (255, 255, 255, 255), max(2, round(2.4 * scale)), round(14 * scale))
 
-        if self._target is not None:
-            x, y, right, bottom = self._target
+        if cache.target is not None:
+            x, y, right, bottom = cache.target
             pad = max(4, round(4.5 * scale))
             bx1, by1, bx2, by2 = x - pad, y - pad, right + pad, bottom + pad
             cv2.rectangle(rgba, (bx1, by1), (bx2, by2), (14, 26, 22, 235), max(4, round(4.4 * scale)), cv2.LINE_AA)
             cv2.rectangle(rgba, (bx1, by1), (bx2, by2), (*_TARGET_BGR, 255), max(2, round(2.0 * scale)), cv2.LINE_AA)
 
         if has_query:
-            self.query_layers.draw_bgra(rgba, queries, state, screen_scale)
+            cache.query_layers.draw_bgra(rgba, queries, state, screen_scale)
 
         if has_fronts:
             trays_map = state.current.prediction.get("trays", {})

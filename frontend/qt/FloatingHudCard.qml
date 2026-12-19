@@ -6,6 +6,7 @@ Item {
     UiFade { target: card }
     required property rect imageRect
     required property color stripeColor
+    property bool draggable: true
     property real activeBorderWidth: 1
     readonly property bool dragging: pointer.drag.active
     default property alias content: surface.data
@@ -32,6 +33,7 @@ Item {
 
         MouseArea {
             id: pointer
+            enabled: card.draggable
             anchors.fill: parent
             property bool didDrag: false
             onPressed: didDrag = false
@@ -42,7 +44,7 @@ Item {
             drag.maximumX: Math.max(8, card.parent.width - card.width * card.scale - 8)
             drag.minimumY: 8
             drag.maximumY: Math.max(8, card.parent.height - card.height * card.scale - 8)
-            cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+            cursorShape: !enabled ? Qt.ArrowCursor : drag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
             onReleased: {
                 if (!didDrag) return
                 const x = (card.x + card.width * card.scale * 0.5 - card.imageRect.x) / Math.max(1, card.imageRect.width)

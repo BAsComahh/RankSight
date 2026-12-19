@@ -46,13 +46,27 @@ def _outline(canvas, poly, color, width=2, opacity=1.):
     cv2.polylines(canvas, points, True, color, width, cv2.LINE_AA)
 
 
+class _Layers:
+    def __init__(self):
+        self.overlay_key = self.interactive_key = self.query_key = None
+        self.badges = []
+
+
 class WhatIfRenderer:
     """Layout and paint only. No access to the match or the Live camera."""
 
     def __init__(self):
-        self.video_key = self.overlay_key = self.interactive_key = self.query_key = None
-        self.badges = []
+        self.video_key = None
+        self.operator = _Layers()
+        self.audience = _Layers()
         self.polygons = {}
+
+    @property
+    def badges(self):
+        return self.operator.badges
+
+    def reset_audience(self):
+        self.audience = _Layers()
 
     def mm_to_canvas(self, points):
         return np.asarray(points) * self.scale + self.origin
@@ -85,16 +99,17 @@ class WhatIfRenderer:
                                                @ scene.background_to_plane, (int(w), int(h)))
             cv2.rectangle(board, (0, 0), (w-1, h-1), (96, 78, 62))
             self.video_key = key
-        if self.overlay_key is None or self.overlay_key[:2] != (key, scene.scene_revision):
+        if self.operator.overlay_key is None or self.operator.overlay_key[:2] != (key, scene.scene_revision):
             self.polygons = {uid: self.mm_to_canvas(unit["corners_mm"]) for uid, unit in scene.units.items()
                              if not unit["removed"] and unit["corners_mm"] is not None}
 
-    def overlay(self, scene, trays, labels, terrain, dragging, selected=None, *, focus=frozenset()):
+    def overlay(self, scene, trays, labels, terrain, dragging, selected=None, *, focus=frozenset(), audience=False):
+        layers = self.audience if audience else self.operator
         clear_ids = clear_targets(scene.result)
         key = self.video_key, scene.scene_revision, trays, labels, terrain, dragging, selected, focus, clear_ids
-        if self.overlay_key == key:
+        if layers.overlay_key == key:
             return False, None
-        self.overlay_key = key
+        layers.overlay_key = key
         w, h = self.size
         canvas = np.zeros((h, w, 4), np.uint8)
         occ = np.zeros((h, w), np.uint8)
@@ -127,7 +142,7 @@ class WhatIfRenderer:
                 if uid not in clear_ids:
                     cv2.fillConvexPoly(canvas, pts, (*color, round(38 * opacity)))
                 _outline(canvas, poly, (*color, round(255 * opacity)), opacity=opacity)
-                if uid in scene.overlapping_unit_ids:
+                if not audience and uid in scene.overlapping_unit_ids:
                     center, _, handles = _handles(poly)
                     ring = poly + 4 * (handles - center) / np.linalg.norm(handles - center, axis=1)[:, None]
                     draw_dashed_poly(canvas, ring, (69, 188, 255, 221), halo=_HALO, thickness=1, dash=4, gap=3)
@@ -135,9 +150,9 @@ class WhatIfRenderer:
                 cv2.fillConvexPoly(occ, pts, 1)
                 x, y, width, height = cv2.boundingRect(pts)
                 entries.append((width * height, (x, y, x + width, y + height), uid, color, color, uid, False))
-        self.badges = []
+        layers.badges = []
         reserved = []
-        if labels and selected in self.polygons and not dragging:
+        if not audience and labels and selected in self.polygons and not dragging:
             center, radius = _clearance(self.polygons[selected])
             cv2.circle(occ, tuple(_pixels(center)), math.ceil(radius), 1, -1)
             reserved.append((*np.floor(center - radius), *np.ceil(center + radius)))
@@ -148,37 +163,40 @@ class WhatIfRenderer:
             if reserved and uid != selected and math.dist(center, np.clip(center, box[:2], box[2:])) < radius:
                 continue
             opacity = .42 if focus and uid not in focus else 1.
-            self.badges.append(badge_dict(box, w, h, uid, color, color, unit_id=uid, unit_box=target,
+            layers.badges.append(badge_dict(box, w, h, uid, color, color, unit_id=uid, unit_box=target,
                                           name=scene.units[uid].get("unit_name"), opacity=opacity))
         return True, canvas
 
-    def interactive(self, scene, selection):
-        query_key = self.video_key, scene.query_revision
-        key = query_key, selection.unit_id, selection.tool, selection.gesture_revision, selection.hover_revision
-        if key == self.interactive_key:
+    def interactive(self, scene, selection, *, audience=False, viewport=None):
+        layers = self.audience if audience else self.operator
+        scale = viewport[0] / self.size[0] if viewport and selection.tool == "distance" else 1.
+        query_key = self.video_key, scene.query_revision, scale
+        key = (query_key, selection.unit_id, selection.tool, selection.gesture_revision,
+               None if audience else selection.hover_revision)
+        if key == layers.interactive_key:
             return False, None
-        self.interactive_key = key
-        if self.query_key != query_key:
-            painter = _Overlay(self.size[::-1], self.mm_to_canvas, screen_scale=1.)
+        layers.interactive_key = key
+        if layers.query_key != query_key:
+            painter = _Overlay(self.size[::-1], self.mm_to_canvas, screen_scale=scale)
             if scene.result:
                 painter.result(scene.result)
-            self.query_key, self.query_layer = query_key, painter.bgra
+            layers.query_key, layers.query_layer = query_key, painter.bgra
         if selection.dragging:
-            canvas = np.zeros_like(self.query_layer)
+            canvas = np.zeros_like(layers.query_layer)
             poly = self.mm_to_canvas(selection.preview)
             cv2.fillConvexPoly(canvas, _pixels(poly), (*_CYAN[:3], 100))
             _outline(canvas, poly, _CYAN)
             draw_pill_tag(canvas, selection.readout, poly[:, 0].mean() + 10, poly[:, 1].min() - 34, 1.,
                           border_bgr=_CYAN[:3])
             return True, canvas
-        canvas = self.query_layer.copy()
+        canvas = layers.query_layer.copy()
         poly = self.polygons.get(selection.unit_id)
         if poly is not None:
             center, _, handles = _handles(poly)
             offset = (handles - center) / np.linalg.norm(handles - center, axis=1)[:, None]
             _outline(canvas, poly + offset * 3, _CYAN, 1)
             cv2.polylines(canvas, [_pixels(poly)], True, (255, 255, 255, 240), 1, cv2.LINE_AA)
-            if selection.tool != "select":
+            if audience or selection.tool != "select":
                 return True, canvas
             for i, (p, handle) in enumerate(zip(_pixels(poly), _pixels(handles))):
                 cv2.line(canvas, tuple(p), tuple(handle), (255, 242, 218, 190), 1, cv2.LINE_AA)

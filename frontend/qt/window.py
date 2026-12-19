@@ -1,4 +1,4 @@
-"""Build one QML window for one match, also usable with an injected application."""
+"""Build a QML console and optional audience window for one match, also usable with an injected application."""
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, Property, QObject, QUrl, Signal, Slot
@@ -50,7 +50,7 @@ def destroy_window(engine, bridge):
         QCoreApplication.sendPostedEvents(engine, QEvent.DeferredDelete)
 
 
-def create_window(app, match, *, visible=True, preview_width=960):
+def create_window(app, match, *, visible=True, preview_width=960, open_audience=False):
     """Take ownership of the match, including cleanup if startup fails."""
     try:
         _prepare_qml()
@@ -70,6 +70,8 @@ def create_window(app, match, *, visible=True, preview_width=960):
         engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Main.qml"))))
         if not engine.rootObjects():
             raise RuntimeError("Qt registration window failed to load.")
+        if open_audience and visible:
+            bridge.setAudienceOpen(True)
         app.aboutToQuit.connect(bridge.close)
     except Exception:
         destroy_window(engine, bridge)

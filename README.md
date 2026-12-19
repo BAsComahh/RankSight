@@ -204,7 +204,7 @@ In read-only **Timeline** mode, press **Space** to play/pause, pick **0.5×–4�
    - 由 [GameData](components/game_data.py) 与 [MatchApplication](application/README.md) 以原视频像素为基准持续写盘 `history.sqlite3`（规则与位移在毫米平面计算）。
    - 同一实例在起终点停稳间确认动作（最长有效后缀覆盖 ≥ 5 源秒且含 ≥ 3 个不同帧、相邻间隔 ≤ 3 s、任意两姿态相差 ≤ 10 mm／5°，净位移 `> 30 mm` 记 Move 并附估计转角，否则净转角 `> 30°` 记 Rotate），遮挡、缺失与同 ID 恢复保留锚点。只读 `Replay` 按停稳起点排步并显示每步截图的真实观测时刻，后台直播、追踪与记录不中断。
 7. **待开发项**
-   - 保留注册手动 `F` 正面标记；What-if 推演已实现并通过 CPU 与 PySide6 离屏检查，原生桌面交互待核对。独立观众窗口仍在规划中，见 [TODO.md](TODO.md)。
+   - 保留注册手动 `F` 正面标记；What-if 推演已实现并通过 CPU 与 PySide6 离屏检查，原生桌面交互待核对。点顶栏 Audience 或加 `--audience` 打开独立只读观众窗口。`AudienceWindow.qml` 跟随主窗模式并复用 `UnitBriefCard.qml`。按 `F11` 或双击切换全屏，`Esc` 退出全屏，详见[观众窗口](frontend/qt/README.md#观众窗口)。
 
 ### 环境配置与跨机迁移
 
@@ -249,6 +249,7 @@ python -m frontend.qt inputs/Ja5-2RIOBXU_full.mp4 --registration outputs/sam3_re
 | --- | --- |
 | `--start <sec>` / `--seconds <sec>` | 起始秒数与播放时长；省略 `--seconds` 默认播到视频末尾 |
 | `--registration <dir\|prompts.json>` | 载入已完成注册存档并定位到存档帧 |
+| `--audience` | 启动时打开 RankSight - Audience，支持直播和离线查看 |
 | `--offline <dir>` | 只读打开离线 1 Hz 批处理归档（Timeline + History，不加载模型） |
 | `--device <cuda:0\|cpu>` | 指定 PyTorch 推理设备（默认选显存最大的 GPU） |
 | `--segmentor <id\|path>` | 首帧注册用 SAM3 模型 ID 或本地快照目录（默认 `facebook/sam3`） |

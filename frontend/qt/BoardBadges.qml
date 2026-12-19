@@ -4,6 +4,8 @@ import QtQuick.Layouts
 
 Item {
     id: badgeLayer
+    // Badge glass and BGR side dots are fixed in both operator themes.
+    property bool readOnly: false
     property var badges: []
     property Item hud: null
     property string selectedUnitId: ""
@@ -76,11 +78,11 @@ Item {
         if (target && observer)
             blocks.push(Qt.rect(observer.x, observer.y, observer.width, observer.height))
         let leaderIndex = -1
-        if (data.handleRadius || (selected && data.hasPosition)) {
+        if (!readOnly && (data.handleRadius || (selected && data.hasPosition))) {
             const r = data.handleRadius || 12
             blocks.push(Qt.rect(data.centerX * width - r, data.centerY * height - r, 2*r, 2*r))
         }
-        if (selected && data.tool === "select") blocks.push(hud.arcBounds)
+        if (!readOnly && selected && data.tool === "select") blocks.push(hud.arcBounds)
         if (selected && hud.cardShown) {
             const card = hud.cardBounds
             blocks.push(card)
@@ -148,7 +150,7 @@ Item {
             readonly property bool isTerrain: modelData.kind === "terrain"
             readonly property bool isUnit: modelData.kind === "unit"
             readonly property bool named: isUnit || modelData.kind === "retained_tray"
-            readonly property bool hovered: hover.hovered || compactHover.hovered
+            readonly property bool hovered: !badgeLayer.readOnly && (hover.hovered || compactHover.hovered)
             readonly property bool expanded: named && (hovered || isDropHover || isSelected || isTarget)
             readonly property string displayText: expanded && modelData.fullText ? modelData.fullText : modelData.text
             objectName: "badge_" + (modelData.unitId || modelData.objectId)
@@ -156,13 +158,13 @@ Item {
             // Keep dim lettering legible over snow with an independent ink/halo pair.
             readonly property real badgeOpacity: isDropHover ? 1 : (modelData.opacity ?? 1)
             readonly property bool dimmed: badgeOpacity < 1
-            HoverHandler { id: hover; blocking: false; enabled: pill.named }
-            readonly property bool isDropHover: isUnit && badgeLayer.hoverObjectId > 0 && modelData.objectId === badgeLayer.hoverObjectId
+            HoverHandler { id: hover; blocking: false; enabled: !badgeLayer.readOnly && pill.named }
+            readonly property bool isDropHover: !badgeLayer.readOnly && isUnit && badgeLayer.hoverObjectId > 0 && modelData.objectId === badgeLayer.hoverObjectId
             readonly property bool isSelected: isTerrain
                 ? (Boolean(modelData.active) || (badgeLayer.selectedTerrainId.length > 0 && modelData.unitId === badgeLayer.selectedTerrainId))
                 : (named && (Boolean(modelData.active) || (badgeLayer.selectedUnitId.length > 0 && modelData.unitId === badgeLayer.selectedUnitId)))
             readonly property bool isTarget: named && badgeLayer.targetUnitId.length > 0 && modelData.unitId === badgeLayer.targetUnitId
-            readonly property bool isNeedsWork: isUnit && ((modelData.unitId || "").length === 0 || Boolean(modelData.unconfirmed))
+            readonly property bool isNeedsWork: !badgeLayer.readOnly && isUnit && ((modelData.unitId || "").length === 0 || Boolean(modelData.unconfirmed))
             readonly property real targetH: Math.max(18, Math.round(modelData.h * badgeLayer.height))
             readonly property real targetW: Math.max(row.implicitWidth + 14, Math.round(modelData.w * badgeLayer.width))
 
@@ -189,7 +191,7 @@ Item {
                 readonly property point origin: visible ? pill.place(width) : Qt.point(0, 0)
                 x: origin.x - pill.x
                 y: origin.y - pill.y
-                HoverHandler { id: compactHover; blocking: false }
+                HoverHandler { id: compactHover; blocking: false; enabled: !badgeLayer.readOnly }
             }
             readonly property point location: place(width)
             x: location.x

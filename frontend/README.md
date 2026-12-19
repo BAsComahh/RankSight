@@ -12,11 +12,12 @@ conda run --no-capture-output -n RankSight python -m frontend.qt inputs/Ja5-2RIO
 
 ## 启动参数默认值
 
-启动参数在 `frontend/arguments.py` 定义，默认值如下。
+启动参数在 `frontend/arguments.py` 和 `frontend/qt/__main__.py` 定义，默认值如下。
 
 | 参数 | 默认值／行为 |
 | --- | --- |
 | `video` | 必填，无默认视频 |
+| `--audience` | 默认关闭。启动时打开独立观众窗口，可与 `--offline` 同用 |
 | `--start` | 0 秒，选作注册首帧 |
 | `--seconds` | 不限时，播放到视频末帧 |
 | `--units` | `inputs/units.video_estimate.json`，ABC 测试目录；可由 A／B 导入替换 |
@@ -44,7 +45,7 @@ Qt 的 `MatchClock` 在窗口线程驱动一次比赛更新，`MatchBridge` 负�
 
 应用核心按 D35／I14 迁出主体，以 `292dc30` 保存阶段 checkpoint。Qt 通过 application 命令及快照工作，验收状态见 [TODO I14](../TODO.md#7-叠加层与解说交互)。
 
-2026-11-10 确认先设计、再实施。操作者控制台保持视频为主。独立观众窗口计划自动跟随控制台 Live／Replay／What-if 模式，需求与状态见 [TODO I13](../TODO.md#7-叠加层与解说交互)。
+2026-11-10 确认先设计、再实施。操作者控制台保持视频为主。点顶栏 Audience 或启动时加 `--audience` 打开 `AudienceWindow.qml`，自动跟随 Live／Replay／What-if 或离线 Timeline／History。共享的 `UnitBriefCard.qml` 在观众端只读。按 `F11` 或双击切换全屏，`Esc` 退出全屏。展示范围见[观众窗口](qt/README.md#观众窗口)。
 
 D34 最初选择底部抽屉，当前查询使用 40 px 单行底栏。日常默认 Select，直接点单位展开环形 Move／Distance／LOS 及详情，不保留 Selected unit 下拉和重复尺寸／朝向字段；不确定项只按需显示 Estimated: mask／facing／mask + facing。手绘稿后的单位选中交互已认可为设计基线：左侧只读 Damage／Speed、右侧半环动作，菜单固定而选中框继续跟踪。Damage 编辑待后续；该版 Live 主交互现已接入 Qt，并完成受控主路径检查，后续辅助流程见 Qt 操作说明。
 

@@ -27,6 +27,10 @@ Canvas {
             ctx.strokeRect(1, 1.5, 12, 11)
             if (kind === "sidebar") line(9, 2, 9, 12)
             else line(1, 5, 13, 5)
+        } else if (kind === "audience") {
+            ctx.strokeRect(1, 1.5, 12, 8)
+            line(7, 9.5, 7, 12.5)
+            line(4, 12.5, 10, 12.5)
         } else if (kind === "recovery") {
             line(1.5, 5, 1.5, 1.5, 5, 1.5)
             line(9, 1.5, 12.5, 1.5, 12.5, 5)
