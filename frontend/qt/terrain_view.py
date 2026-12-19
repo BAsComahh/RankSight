@@ -75,7 +75,7 @@ def parse_terrain(values, *, editing):
     label = str(values.get("label") or "").strip()
     if not label:
         raise ValueError("Enter a terrain label.")
-    kind = str(values.get("kind") or "").strip() or "blocking"
+    kind = str(values.get("kind") or "").strip() or "difficult"
     raw_height = values.get("height")
     height_text = "" if raw_height is None else str(raw_height).strip()
     height = OBSTACLE_HEIGHT if kind == "obstacle" else float(height_text) if height_text else None

@@ -5,6 +5,8 @@ import QtQuick.Layouts
 Rectangle {
     id: strip
     property var stats: []
+    property bool canvasStyle: false
+    readonly property color divider: canvasStyle ? Theme.canvasGlassDivider : Theme.borderSoft
     property bool compact: false
     readonly property int headerHeight: compact ? 20 : 22
     readonly property int valueHeight: compact ? 24 : 26
@@ -13,8 +15,7 @@ Rectangle {
     Layout.preferredHeight: implicitHeight
     Layout.minimumHeight: implicitHeight
     radius: Theme.radiusSm
-    color: Theme.bgTrack
-    border.color: Theme.borderSoft
+    color: canvasStyle ? Theme.canvasGlassSubtle : Theme.bgTrack
     clip: true
 
     Column {
@@ -44,14 +45,14 @@ Rectangle {
                         anchors.topMargin: 3
                         anchors.bottomMargin: 2
                         width: 1
-                        color: Theme.borderSoft
+                        color: strip.divider
                         opacity: 0.65
                     }
 
                     Text {
                         anchors.centerIn: parent
                         text: headerCell.modelData.label || ""
-                        color: Theme.inkSecondary
+                        color: strip.canvasStyle ? Theme.canvasGlassInkSecondary : Theme.inkSecondary
                         font.family: Theme.fontBody
                         font.pixelSize: Theme.textXs
                         font.weight: Font.DemiBold
@@ -63,7 +64,7 @@ Rectangle {
         Rectangle {
             width: parent.width
             height: 1
-            color: Theme.border
+            color: strip.divider
         }
 
         // Tabular stat values row
@@ -89,7 +90,7 @@ Rectangle {
                         anchors.topMargin: 2
                         anchors.bottomMargin: 3
                         width: 1
-                        color: Theme.borderSoft
+                        color: strip.divider
                         opacity: 0.65
                     }
 
@@ -98,7 +99,8 @@ Rectangle {
                         anchors.centerIn: parent
                         text: valueCell.modelData.value || "—"
                         color: (valueCell.modelData.value || "—") === "—"
-                               ? Theme.inkMuted : Theme.ink
+                               ? (strip.canvasStyle ? Theme.canvasGlassInkMuted : Theme.inkMuted)
+                               : (strip.canvasStyle ? Theme.canvasGlassInk : Theme.ink)
                         font.family: Theme.fontMono
                         font.pixelSize: strip.compact ? Theme.textSm : Theme.textMd
                         font.weight: Font.DemiBold

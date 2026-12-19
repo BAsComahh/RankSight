@@ -6,10 +6,24 @@ import QtQuick.Layouts
 Item {
     id: hud
     required property var viewData
+    property bool whatIf: false
     property bool offline: false
     property bool canRecover: false
     property rect imageRect: Qt.rect(0, 0, width, height)
     visible: viewData.selected
+
+    // Shift the four buttons together to preserve their spacing near the floating console.
+    property real facingBottom: height
+    readonly property real facingLift: (viewData.facingArrows || []).reduce((lift, arrow) =>
+        Math.max(lift, imageRect.y + arrow.y * imageRect.height + facingSize / 2 - facingBottom), 0)
+
+    // Use the same lifted, clamped hit rectangles for both arrows and badge avoidance.
+    readonly property real facingSize: 38
+    function facingBounds(arrow) {
+        const x = Math.max(2, Math.min(imageRect.width - facingSize - 2, arrow.x * imageRect.width - facingSize / 2))
+        const y = Math.max(2, Math.min(imageRect.height - facingSize - 2, arrow.y * imageRect.height - facingSize / 2))
+        return Qt.rect(x, y - facingLift, facingSize, facingSize)
+    }
 
     readonly property real menuWidth: ui.hudMenu.menuWidth
     readonly property real menuHeight: ui.hudMenu.menuHeight
@@ -23,19 +37,69 @@ Item {
     readonly property real rightExtent: menuWidth - arcCx
     readonly property real anchorPixelX: imageRect.x + viewData.anchorX * imageRect.width
     readonly property real anchorPixelY: imageRect.y + viewData.anchorY * imageRect.height
-    readonly property real menuScale: Math.max(0, Math.min(1, (width - 24) / menuWidth, (height - 24) / (topExtent + bottomExtent)))
-    readonly property real cx: Math.max(12, Math.min(width - rightExtent * menuScale - 12, anchorPixelX))
-    readonly property real cy: Math.max(topExtent * menuScale + 12, Math.min(height - bottomExtent * menuScale - 12, anchorPixelY))
+    // The sandbox supplies an anchor outside the handle disk. Fit the arc
+    // into the remaining space on that side without moving it over the tray.
+    readonly property bool menuLeft: whatIf && Boolean(viewData.menuLeft)
+    readonly property real arcSign: menuLeft ? -1 : 1
+    readonly property real arcRoom: menuLeft ? anchorPixelX : width - anchorPixelX
+    readonly property real menuScale: Math.max(0, Math.min(1, (width - 24) / menuWidth,
+        (height - 24) / (topExtent + bottomExtent), whatIf ? (arcRoom - 12) / rightExtent : 1))
+    readonly property real cx: {
+        if (whatIf) return anchorPixelX
+        const limit = width - rightExtent * menuScale - 12
+        const x = Math.max(12, Math.min(limit, anchorPixelX))
+        const edge = targetCardX + brief.width * menuScale + 4
+        // On narrow boards prefer moving the arc into the free column
+        // over sending the card to the far edge of the letterbox.
+        return targetCardX < x && x < edge && edge <= limit ? edge : x
+    }
+    readonly property real homeCy: Math.max(topExtent * menuScale + 12,
+        Math.min(height - bottomExtent * menuScale - 12, anchorPixelY))
 
+    // A compact sandbox may have no free card site beside the handle disk.
+    // Share vertical space on the same side of the disk as the original card.
+    readonly property bool stackSandbox: whatIf && viewData.tool === "select"
+        && targetCardX < cx + (menuLeft ? 0 : rightExtent * menuScale)
+        && targetCardX + brief.width * menuScale > cx - (menuLeft ? rightExtent * menuScale : 0)
+        && homeCardY < homeCy + bottomExtent * menuScale
+        && homeCardY + brief.height * menuScale > homeCy - topExtent * menuScale
+    readonly property bool cardAbove: homeCardY + brief.height * menuScale / 2 < anchorPixelY
+    readonly property real cy: {
+        if (!stackSandbox) return homeCy
+        const clearance = (brief.height + topExtent) * menuScale + 12
+        return cardAbove ? Math.max(homeCy, Math.min(clearance, height - bottomExtent * menuScale - 12))
+                         : Math.min(homeCy, Math.max(height - clearance, topExtent * menuScale + 12))
+    }
+    onCyChanged: leader.requestPaint()
+    onCxChanged: leader.requestPaint()
+
+    // Bounds in board-surface pixels for the final, font-measured badge pass.
+    readonly property bool cardShown: brief.visible
+    readonly property rect cardBounds: Qt.rect(brief.x - imageRect.x, brief.y - imageRect.y,
+        brief.width * menuScale, brief.height * menuScale)
+    readonly property rect arcBounds: Qt.rect(cx - imageRect.x - (menuLeft ? rightExtent * menuScale : 0),
+        cy - imageRect.y - topExtent * menuScale, rightExtent * menuScale, menuHeight * menuScale)
     readonly property real cardNormX: viewData.cardX !== undefined ? viewData.cardX : 0.35
     readonly property real cardNormY: viewData.cardY !== undefined ? viewData.cardY : 0.5
     readonly property real targetCardX: Math.max(8, Math.min(Math.max(8, width - brief.width * menuScale - 8),
         imageRect.x + cardNormX * imageRect.width - brief.width * menuScale * 0.5))
-    readonly property real targetCardY: Math.max(8, Math.min(Math.max(8, height - brief.height * menuScale - 8),
+    readonly property real homeCardY: Math.max(8, Math.min(Math.max(8, height - brief.height * menuScale - 8),
         imageRect.y + cardNormY * imageRect.height - brief.height * menuScale * 0.5))
 
+    readonly property real targetCardY: {
+        if (stackSandbox) return cardAbove ? Math.max(8, cy - (topExtent + brief.height) * menuScale - 4)
+                                           : Math.min(height - brief.height * menuScale - 8, cy + bottomExtent * menuScale + 4)
+        if (whatIf || viewData.tool !== "select" || targetCardX + brief.width * menuScale <= cx
+                || targetCardX >= cx + rightExtent * menuScale) return homeCardY
+        const above = cy - (topExtent + brief.height) * menuScale - 4
+        const below = cy + bottomExtent * menuScale + 4
+        if (above >= 8 && homeCardY > above && homeCardY < below) return above
+        if (below + brief.height * menuScale <= height - 8 && homeCardY > above && homeCardY < below) return below
+        return homeCardY
+    }
+
     readonly property string sideKey: viewData.side || ""
-    readonly property color sideColor: sideKey === "A" ? Theme.sideA : sideKey === "B" ? Theme.sideB : Theme.accent
+    readonly property color sideColor: sideKey === "A" ? Theme.sideA : sideKey === "B" ? Theme.sideB : Theme.canvasGlassInkMuted
 
     onTargetCardXChanged: if (brief.visible && !brief.dragging) brief.x = targetCardX
     onTargetCardYChanged: if (brief.visible && !brief.dragging) brief.y = targetCardY
@@ -59,6 +123,7 @@ Item {
         id: leader
         objectName: "unitLeader"
         visible: brief.visible
+        opacity: brief.opacity
         anchors.fill: parent
         antialiasing: true
         onPaint: {
@@ -67,7 +132,7 @@ Item {
             if (!hud.visible) return
 
             const accentStroke = String(Theme.overlaySelection)
-            const haloStroke = "rgba(9, 14, 19, 0.90)"
+            const haloStroke = String(Theme.overlayHalo)
 
             if (brief.visible && hud.viewData.hasPosition) {
                 const unitX = hud.imageRect.x + hud.viewData.centerX * hud.imageRect.width
@@ -98,7 +163,7 @@ Item {
                 ctx.fillStyle = accentStroke
                 ctx.fill()
                 ctx.lineWidth = 1.5
-                ctx.strokeStyle = "#090e13"
+                ctx.strokeStyle = String(Theme.overlayOutline)
                 ctx.stroke()
 
                 // Target anchor dot on the unit center
@@ -107,7 +172,7 @@ Item {
                 ctx.fillStyle = accentStroke
                 ctx.fill()
                 ctx.lineWidth = 2.0
-                ctx.strokeStyle = "#090e13"
+                ctx.strokeStyle = String(Theme.overlayOutline)
                 ctx.stroke()
                 ctx.restore()
             }
@@ -115,28 +180,27 @@ Item {
             if (hud.viewData.tool === "select") {
                 ctx.save()
                 ctx.translate(hud.cx, hud.cy)
-                ctx.scale(hud.menuScale, hud.menuScale * (hud.arcRy / hud.arcRx))
+                ctx.scale(hud.arcSign * hud.menuScale, hud.menuScale * (hud.arcRy / hud.arcRx))
                 ctx.lineCap = "round"
 
-                // Primary query arc (-62 deg to +26 deg) in amber selection tone
+                // A continuous glass sector connects all four controls.
+                const low = -62 * Math.PI / 180
+                const high = (hud.whatIf || hud.canRecover ? 62 : 27) * Math.PI / 180
                 ctx.beginPath()
-                ctx.arc(0, 0, hud.arcRx, -62 * Math.PI / 180, 26 * Math.PI / 180)
-                ctx.strokeStyle = "rgba(9, 14, 19, 0.72)"
-                ctx.lineWidth = 3.8
-                ctx.stroke()
-                ctx.strokeStyle = "rgba(255, 201, 77, 0.78)"
-                ctx.lineWidth = 1.6
-                ctx.stroke()
+                ctx.arc(0, 0, hud.arcRx + 18, low, high)
+                ctx.arc(0, 0, hud.arcRx - 18, high, low, true)
+                ctx.closePath()
+                ctx.fillStyle = String(Theme.canvasShadow)
+                ctx.fill()
 
-                // Lower dashed branch (+30 deg to +60 deg) leading to Correct (subtle weight)
-                ctx.setLineDash([4, 4])
                 ctx.beginPath()
-                ctx.arc(0, 0, hud.arcRx, 30 * Math.PI / 180, 60 * Math.PI / 180)
-                ctx.strokeStyle = "rgba(9, 14, 19, 0.52)"
-                ctx.lineWidth = 2.6
+                ctx.arc(0, 0, hud.arcRx, low, high)
+                ctx.strokeStyle = String(Theme.overlayOutline)
+                ctx.lineWidth = 5
                 ctx.stroke()
-                ctx.strokeStyle = "rgba(224, 72, 86, 0.58)"
-                ctx.lineWidth = 1.3
+                ctx.strokeStyle = accentStroke
+                ctx.globalAlpha = 0.90
+                ctx.lineWidth = 2.5
                 ctx.stroke()
                 ctx.restore()
             }
@@ -176,36 +240,36 @@ Item {
                         ctx.lineTo(points[i][0] * width, points[i][1] * height)
                     if (closed) {
                         ctx.closePath()
-                        ctx.fillStyle = "rgba(255,183,54,0.38)"
+                        ctx.fillStyle = String(Theme.movePreviewFill)
                         ctx.fill()
                     }
                     ctx.lineWidth = weight + 3
-                    ctx.strokeStyle = "#131d26"
+                    ctx.strokeStyle = String(Theme.overlayOutline)
                     ctx.stroke()
                     ctx.lineWidth = weight
                     ctx.strokeStyle = color
                     ctx.stroke()
                 }
-                trace(m.path, "#fff5cb", 2, false)
+                trace(m.path, String(Theme.movePreviewLine), 2, false)
                 for (const i of m.pivots) {
                     const p = m.path[i]
                     ctx.beginPath()
                     ctx.arc(p[0] * width, p[1] * height, 4, 0, Math.PI * 2)
-                    ctx.fillStyle = "#ffca57"
+                    ctx.fillStyle = String(Theme.movePreviewFront)
                     ctx.fill()
                     ctx.lineWidth = 2
-                    ctx.strokeStyle = "#131d26"
+                    ctx.strokeStyle = String(Theme.overlayOutline)
                     ctx.stroke()
                 }
-                trace(m.corners, "#ffc24c", 2, true)
-                trace(m.front, "#fff7c2", 3.5, false)
-                trace(m.direction, "#fff7c2", 2.5, false)
+                trace(m.corners, String(Theme.movePreviewLine), 2, true)
+                trace(m.front, String(Theme.movePreviewFront), 3.5, false)
+                trace(m.direction, String(Theme.movePreviewFront), 2.5, false)
                 const a = m.direction[0], b = m.direction[1]
                 const angle = Math.atan2((b[1]-a[1])*height, (b[0]-a[0])*width)
                 function wing(theta) {
                     return [b[0]-6*Math.cos(theta)/width, b[1]-6*Math.sin(theta)/height]
                 }
-                trace([wing(angle-0.6), b, wing(angle+0.6)], "#fff7c2", 2, false)
+                trace([wing(angle-0.6), b, wing(angle+0.6)], String(Theme.movePreviewFront), 2, false)
             }
         }
         Rectangle {
@@ -221,14 +285,14 @@ Item {
             y: (below && trayBottom + height + 9 <= ghost.height) || trayTop < height + 9
                ? Math.min(ghost.height - height, trayBottom + 9) : trayTop - height - 9
             radius: height/2
-            color: "#f0121b23"
-            border.color: "#ffd083"
+            color: Theme.canvasGlass
+            border.color: Theme.canvasGlassBorder
             Text {
                 id: ghostLabel
                 anchors.centerIn: parent
                 text: ghost.dataSet.label || ""
-                color: "#ffe7ae"
-                font.pixelSize: 12
+                color: Theme.canvasGlassInk
+                font.pixelSize: Theme.textSm
                 font.family: Theme.fontBody
                 font.weight: Font.DemiBold
             }
@@ -245,24 +309,24 @@ Item {
             readonly property bool selected: !!arrow && arrow.selected
             objectName: "facingArrow_" + index
             visible: !!arrow
+            enabled: visible
             z: 5
-            width: 38
-            height: 38
+            readonly property rect bounds: arrow ? hud.facingBounds(arrow) : Qt.rect(0, 0, 0, 0)
+            width: hud.facingSize
+            height: width
             radius: height / 2
-            x: hud.imageRect.x + Math.max(2, Math.min(hud.imageRect.width - width - 2,
-                (arrow ? arrow.x : 0.5) * hud.imageRect.width - width / 2))
-            y: hud.imageRect.y + Math.max(2, Math.min(hud.imageRect.height - height - 2,
-                (arrow ? arrow.y : 0.5) * hud.imageRect.height - height / 2))
-            color: selected ? "#ffce68" : (facingHit.containsMouse ? "#334552" : "#e81b242e")
+            x: hud.imageRect.x + bounds.x
+            y: hud.imageRect.y + bounds.y
+            color: selected ? Theme.facingSelectedFill : (facingHit.containsMouse ? Theme.canvasGlassHover : Theme.facingFill)
             border.width: facingHit.containsMouse || selected ? 2 : 1
-            border.color: selected ? "#fff0bf" : (facingHit.containsMouse ? "#ffce68" : "#a9becd")
+            border.color: selected || facingHit.containsMouse ? Theme.facingInk : Theme.canvasGlassInkMuted
 
             Item {
                 anchors.centerIn: parent
                 width: 20
                 height: 18
                 rotation: facingButton.arrow ? facingButton.arrow.angleDeg : 0
-                readonly property color stroke: facingButton.selected ? "#2a2016" : "#fbfcff"
+                readonly property color stroke: facingButton.selected ? Theme.facingSelectedInk : Theme.facingInk
                 Rectangle { x: 1; y: 7.5; width: 17; height: 3; radius: 1.5; color: parent.stroke }
                 Rectangle { x: 9; y: 7.5; width: 11; height: 3; radius: 1.5; color: parent.stroke; transformOrigin: Item.Right; rotation: 45 }
                 Rectangle { x: 9; y: 7.5; width: 11; height: 3; radius: 1.5; color: parent.stroke; transformOrigin: Item.Right; rotation: -45 }
@@ -294,7 +358,7 @@ Item {
     FloatingHudCard {
         id: brief
         objectName: "unitInformation"
-        visible: hud.viewData.tool !== "los" && hud.viewData.tool !== "move"
+        visible: hud.viewData.tool === "select" || (hud.viewData.tool === "distance" && !hud.viewData.query.showDistance)
         width: 274
         height: information.implicitHeight + 20
         imageRect: hud.imageRect
@@ -328,7 +392,7 @@ Item {
                 spacing: 6
                 Text {
                     text: hud.viewData.unitId
-                    color: Theme.ink
+                    color: Theme.canvasGlassInk
                     font.family: Theme.fontDisplay
                     font.pixelSize: Theme.textLg
                     font.weight: Font.DemiBold
@@ -339,13 +403,12 @@ Item {
                     implicitWidth: ptsTxt.implicitWidth + 10
                     implicitHeight: 19
                     radius: height / 2
-                    color: Theme.bgTrack
-                    border.color: Theme.border
+                    color: Theme.canvasGlassSubtle
                     Text {
                         id: ptsTxt
                         anchors.centerIn: parent
                         text: hud.viewData.pointsText || ""
-                        color: Theme.inkSecondary
+                        color: Theme.canvasGlassInkSecondary
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.textXs
                     }
@@ -354,7 +417,7 @@ Item {
                 Button {
                     id: quickEdit
                     objectName: "hudInfoButton"
-                    visible: !hud.offline
+                    visible: !hud.offline && !hud.whatIf
                     implicitWidth: editLabel.implicitWidth + 14
                     implicitHeight: 23
                     onClicked: flow.open("profile")
@@ -363,12 +426,10 @@ Item {
                     ToolTip.delay: 400
                     background: Rectangle {
                         radius: Theme.radiusSm
-                        color: flow.state.profileOpen
-                               ? Theme.accentSoft
-                               : (quickEdit.hovered ? Theme.accentSoft : Theme.bgSubtle)
-                        border.color: flow.state.profileOpen
-                                      ? Theme.selection
-                                      : (quickEdit.hovered ? Theme.selection : Theme.borderStrong)
+                        color: flow.state.profileOpen ? Theme.canvasSelectionSoft
+                               : quickEdit.hovered ? Theme.canvasGlassHover : Theme.canvasGlassSubtle
+                        border.color: flow.state.profileOpen || quickEdit.visualFocus
+                                      ? Theme.overlaySelection : Theme.canvasGlassBorder
                     }
                     contentItem: Text {
                         id: editLabel
@@ -376,8 +437,8 @@ Item {
                         font.family: Theme.fontBody
                         font.pixelSize: Theme.textXs
                         font.weight: Font.DemiBold
-                        color: (flow.state.profileOpen || quickEdit.hovered)
-                               ? Theme.selection : Theme.inkSecondary
+                        color: flow.state.profileOpen
+                               ? Theme.overlaySelection : Theme.canvasGlassInkSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -391,7 +452,7 @@ Item {
                 Text {
                     visible: (hud.viewData.name || "").length > 0
                     text: hud.viewData.name || ""
-                    color: Theme.ink
+                    color: Theme.canvasGlassInk
                     font.pixelSize: Theme.textSm
                     font.weight: Font.DemiBold
                     Layout.fillWidth: true
@@ -400,7 +461,7 @@ Item {
                 Text {
                     visible: (hud.viewData.classification || "").length > 0
                     text: hud.viewData.classification || ""
-                    color: Theme.inkSecondary
+                    color: Theme.canvasGlassInkSecondary
                     font.pixelSize: Theme.textXs
                     Layout.fillWidth: true
                     elide: Text.ElideRight
@@ -418,13 +479,12 @@ Item {
                         implicitWidth: stTxt.implicitWidth + 10
                         implicitHeight: 18
                         radius: height / 2
-                        color: modelData === "Wavering" ? Theme.dangerSoft : Theme.warningSoft
-                        border.color: modelData === "Wavering" ? Theme.dangerBorder : Theme.warningBorder
+                        color: Theme.canvasGlassSubtle
                         Text {
                             id: stTxt
                             anchors.centerIn: parent
                             text: modelData
-                            color: modelData === "Wavering" ? Theme.modeRecovery : Theme.warning
+                            color: modelData === "Wavering" ? Theme.canvasDanger : Theme.canvasWarning
                             font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                         }
@@ -435,6 +495,7 @@ Item {
             // Kings of War army-list horizontal stat row (Sp Me Sh De US Att Ne Ht)
             StatStrip {
                 Layout.fillWidth: true
+                canvasStyle: true
                 compact: true
                 stats: hud.viewData.stats || []
             }
@@ -442,7 +503,7 @@ Item {
             Text {
                 visible: (hud.viewData.rulesSummary || "").length > 0
                 text: hud.viewData.rulesSummary || ""
-                color: Theme.inkSecondary
+                color: Theme.canvasGlassInkSecondary
                 font.pixelSize: Theme.textXs
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
@@ -454,6 +515,8 @@ Item {
 
     Item {
         id: menu
+        visible: hud.viewData.tool === "select"
+        UiFade { target: menu }
         x: hud.cx - hud.arcCx * hud.menuScale
         y: hud.cy - hud.arcCy * hud.menuScale
         width: hud.menuWidth
@@ -466,26 +529,27 @@ Item {
                 {tool: "distance", label: "Distance", key: "D", angle: -52},
                 {tool: "los", label: "LOS", key: "L", angle: -17},
                 {tool: "move", label: "Move", key: "V", angle: 17},
-                {tool: "correct", label: "Correct", key: "", angle: 54}
+                hud.whatIf ? {tool: "remove", label: "Remove", key: "", angle: 54}
+                           : {tool: "correct", label: "Correct", key: "", angle: 54}
             ]
             Item {
                 id: slot
                 required property var modelData
                 required property int index
                 readonly property real rad: modelData.angle * Math.PI / 180
-                readonly property bool isCorrect: modelData.tool === "correct"
-                visible: hud.viewData.tool === "select" && (!hud.offline || modelData.tool === "distance")
-                         && (!isCorrect || hud.canRecover)
-                width: isCorrect ? 94 : 114
-                height: isCorrect ? 32 : 38
-                x: hud.arcCx + hud.arcRx * Math.cos(rad) - width / 2
+                readonly property bool isCorrect: modelData.tool === "correct" || modelData.tool === "remove"
+                visible: (!hud.offline || modelData.tool === "distance")
+                         && (!isCorrect || hud.whatIf || hud.canRecover)
+                width: isCorrect && !hud.whatIf ? 94 : 114
+                height: isCorrect && !hud.whatIf ? 32 : 38
+                x: hud.arcCx + hud.arcSign * hud.arcRx * Math.cos(rad) - width / 2
                 y: hud.arcCy + hud.arcRy * Math.sin(rad) - height / 2
 
                 Rectangle {
                     x: 0; y: slot.isCorrect ? 3 : 4
                     width: parent.width; height: parent.height
                     radius: height / 2
-                    color: Theme.bgShadow
+                    color: Theme.canvasShadow
                 }
 
                 Button {
@@ -493,9 +557,12 @@ Item {
                     objectName: "live_" + slot.modelData.tool
                     anchors.fill: parent
                     enabled: slot.isCorrect ? hud.viewData.selected : hud.viewData.canQuery
+                    leftPadding: 9
+                    rightPadding: 9
                     scale: enabled && down ? 0.97 : 1.0
                     Behavior on scale { NumberAnimation { duration: 70 } }
-                    onClicked: slot.isCorrect ? flow.open("correct") : ui.liveTool(slot.modelData.tool)
+                    onClicked: slot.modelData.tool === "remove" ? ui.sandboxEdit("remove", hud.viewData.unitId)
+                               : slot.isCorrect ? flow.open("correct") : ui.liveTool(slot.modelData.tool)
 
                     ToolTip.visible: hovered && !slot.isCorrect && !enabled
                     ToolTip.text: hud.viewData.queryBlock || "Unavailable for geometry queries"
@@ -503,29 +570,26 @@ Item {
 
                     background: Rectangle {
                         radius: height / 2
-                        color: {
-                            if (slot.isCorrect) {
-                                return actionButton.hovered ? Theme.dangerSoft : Theme.bgGlass
-                            }
-                            return actionButton.hovered ? Theme.bgGlassHover : Theme.bgGlass
-                        }
-                        border.width: 1
-                        border.color: {
-                            if (slot.isCorrect) {
-                                return actionButton.hovered ? Theme.danger : Theme.dangerBorder
-                            }
-                            return actionButton.hovered ? Theme.selection : Theme.borderGlass
-                        }
-                        opacity: actionButton.enabled ? 1 : 0.45
+                        color: actionButton.hovered ? Theme.canvasGlassHover : Theme.canvasGlass
+                        border.width: actionButton.visualFocus ? 2 : 1
+                        border.color: actionButton.visualFocus ? Theme.overlaySelection
+                                    : slot.isCorrect ? actionButton.tone : Theme.canvasGlassBorder
+                        opacity: actionButton.enabled ? 1 : 0.65
                     }
 
+                    readonly property color tone: !slot.isCorrect ? Theme.canvasGlassInk
+                                                  : hud.whatIf ? Theme.canvasDanger : Theme.canvasRecovery
                     contentItem: RowLayout {
-                        spacing: 6
+                        spacing: 4
+                        ConsoleIcon {
+                            visible: slot.modelData.tool !== "correct"
+                            kind: slot.modelData.tool
+                            ink: actionButton.tone
+                            opacity: actionButton.enabled ? 1 : 0.45
+                        }
                         Text {
                             text: slot.modelData.label
-                            color: slot.isCorrect
-                                   ? Theme.modeRecovery
-                                   : (actionButton.hovered ? Theme.selection : Theme.ink)
+                            color: actionButton.tone
                             font.family: Theme.fontBody
                             font.pixelSize: slot.isCorrect ? Theme.textSm : Theme.textMd
                             font.weight: Font.Medium
@@ -538,14 +602,14 @@ Item {
                             implicitWidth: kbdText.implicitWidth + 8
                             implicitHeight: 18
                             radius: Theme.radiusXs
-                            color: actionButton.hovered ? Theme.accentSoft : Theme.keycapBg
-                            border.color: actionButton.hovered ? Theme.accentBorder : Theme.keycapBorder
+                            color: Theme.canvasGlassSubtle
                             opacity: actionButton.enabled ? 1 : 0.45
                             Text {
                                 id: kbdText
+                                objectName: "keycap_" + slot.modelData.key
                                 anchors.centerIn: parent
                                 text: slot.modelData.key
-                                color: actionButton.hovered ? Theme.selection : Theme.inkMuted
+                                color: Theme.canvasGlassInkSecondary
                                 font.family: Theme.fontMono
                                 font.pixelSize: Theme.textXs
                                 font.weight: Font.DemiBold

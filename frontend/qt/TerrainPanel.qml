@@ -153,7 +153,7 @@ Rectangle {
                                     text: tCard.modelData.id
                                     color: tCard.isSel ? Theme.selection : Theme.inkMuted
                                     font.family: Theme.fontMono
-                                    font.pixelSize: 10
+                                    font.pixelSize: Theme.textXs
                                 }
                             }
 

@@ -66,7 +66,7 @@ Item {
             ctx.beginPath()
             ctx.moveTo(edgeX, edgeY)
             ctx.lineTo(px, py)
-            ctx.strokeStyle = "rgba(9, 14, 19, 0.88)"
+            ctx.strokeStyle = String(Theme.overlayHalo)
             ctx.lineWidth = 4.0
             ctx.stroke()
 
@@ -79,7 +79,7 @@ Item {
             ctx.fillStyle = String(Theme.overlaySelection)
             ctx.fill()
             ctx.lineWidth = 2.0
-            ctx.strokeStyle = "#090e13"
+            ctx.strokeStyle = String(Theme.overlayOutline)
             ctx.stroke()
             ctx.restore()
         }
@@ -112,7 +112,7 @@ Item {
                 spacing: 6
                 Text {
                     text: (hud.terrainData && hud.terrainData.label) ? hud.terrainData.label : "Terrain"
-                    color: Theme.ink
+                    color: Theme.canvasGlassInk
                     font.family: Theme.fontDisplay
                     font.pixelSize: Theme.textLg
                     font.weight: Font.DemiBold
@@ -124,15 +124,14 @@ Item {
                     implicitWidth: idTxt.implicitWidth + 10
                     implicitHeight: 18
                     radius: height / 2
-                    color: Theme.bgTrack
-                    border.color: Theme.border
+                    color: Theme.canvasGlassSubtle
                     Text {
                         id: idTxt
                         anchors.centerIn: parent
                         text: (hud.terrainData && hud.terrainData.id) ? hud.terrainData.id : ""
-                        color: Theme.inkSecondary
+                        color: Theme.canvasGlassInkSecondary
                         font.family: Theme.fontMono
-                        font.pixelSize: 10
+                        font.pixelSize: Theme.textXs
                     }
                 }
                 Button {
@@ -146,9 +145,9 @@ Item {
                     ToolTip.delay: 350
                     background: Rectangle {
                         radius: Theme.radiusSm
-                        color: hud.infoOpen ? Theme.accentSoft
-                               : (infoBtn.hovered ? Theme.accentSoft : Theme.bgSubtle)
-                        border.color: (hud.infoOpen || infoBtn.hovered) ? Theme.selection : Theme.borderStrong
+                        color: hud.infoOpen ? Theme.canvasSelectionSoft
+                               : (infoBtn.hovered ? Theme.canvasGlassHover : Theme.canvasGlassSubtle)
+                        border.color: (hud.infoOpen || infoBtn.visualFocus) ? Theme.overlaySelection : Theme.canvasGlassBorder
                     }
                     contentItem: Text {
                         id: infoLbl
@@ -156,7 +155,7 @@ Item {
                         font.family: Theme.fontBody
                         font.pixelSize: Theme.textXs
                         font.weight: Font.DemiBold
-                        color: (hud.infoOpen || infoBtn.hovered) ? Theme.selection : Theme.inkSecondary
+                        color: (hud.infoOpen || infoBtn.visualFocus) ? Theme.overlaySelection : Theme.canvasGlassInkSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -170,22 +169,21 @@ Item {
                     Layout.fillWidth: true
                     implicitHeight: 36
                     radius: Theme.radiusSm
-                    color: Theme.bgTrack
-                    border.color: Theme.borderSoft
+                    color: Theme.canvasGlassSubtle
                     Column {
                         anchors.centerIn: parent
                         spacing: 1
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: "KIND"
-                            color: Theme.inkMuted
+                            color: Theme.canvasGlassInkMuted
                             font.family: Theme.fontMono
-                            font.pixelSize: 9
+                            font.pixelSize: Theme.text2xs
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: (hud.terrainData && hud.terrainData.kindLabel) ? hud.terrainData.kindLabel : "—"
-                            color: Theme.ink
+                            color: Theme.canvasGlassInk
                             font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                         }
@@ -195,22 +193,21 @@ Item {
                     Layout.fillWidth: true
                     implicitHeight: 36
                     radius: Theme.radiusSm
-                    color: Theme.bgTrack
-                    border.color: Theme.borderSoft
+                    color: Theme.canvasGlassSubtle
                     Column {
                         anchors.centerIn: parent
                         spacing: 1
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: "HEIGHT"
-                            color: Theme.inkMuted
+                            color: Theme.canvasGlassInkMuted
                             font.family: Theme.fontMono
-                            font.pixelSize: 9
+                            font.pixelSize: Theme.text2xs
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: (hud.terrainData && hud.terrainData.heightText) ? hud.terrainData.heightText : "—"
-                            color: Theme.ink
+                            color: Theme.canvasGlassInk
                             font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                         }
@@ -223,9 +220,9 @@ Item {
                 spacing: 6
                 Text {
                     text: (hud.terrainData && hud.terrainData.areaText) ? hud.terrainData.areaText : ""
-                    color: Theme.inkMuted
+                    color: Theme.canvasGlassInkMuted
                     font.family: Theme.fontMono
-                    font.pixelSize: 10
+                    font.pixelSize: Theme.textXs
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                 }
@@ -240,12 +237,12 @@ Item {
                     ToolTip.delay: 350
                     background: Rectangle {
                         radius: Theme.radiusXs
-                        color: dismissBtn.hovered ? Theme.bgHover : "transparent"
+                        color: dismissBtn.hovered ? Theme.canvasGlassHover : "transparent"
                     }
                     contentItem: Text {
                         text: "×"
-                        color: dismissBtn.hovered ? Theme.ink : Theme.inkMuted
-                        font.pixelSize: 13
+                        color: dismissBtn.hovered ? Theme.canvasGlassInk : Theme.canvasGlassInkMuted
+                        font.pixelSize: Theme.textMd
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }

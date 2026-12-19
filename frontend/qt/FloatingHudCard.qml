@@ -3,6 +3,7 @@ import QtQuick
 
 Item {
     id: card
+    UiFade { target: card }
     required property rect imageRect
     required property color stripeColor
     property real activeBorderWidth: 1
@@ -17,16 +18,16 @@ Item {
         width: card.width
         height: card.height
         radius: Theme.radiusLg + 1
-        color: Theme.bgShadow
+        color: Theme.canvasShadow
     }
 
     Rectangle {
         id: surface
         anchors.fill: parent
         radius: Theme.radiusLg
-        color: Theme.bgGlass
+        color: Theme.canvasGlass
         border.width: card.dragging ? card.activeBorderWidth : 1
-        border.color: card.dragging ? Theme.selection : Theme.borderGlass
+        border.color: card.dragging ? Theme.overlaySelection : Theme.canvasGlassBorder
         clip: true
 
         MouseArea {

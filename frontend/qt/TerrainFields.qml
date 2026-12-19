@@ -7,7 +7,7 @@ ColumnLayout {
     id: fields
     property bool editing: false
     property string terrainLabel: ""
-    property string terrainKind: "blocking"
+    property string terrainKind: "difficult"
     property string terrainHeight: ""
     readonly property bool obstacle: terrainKind === "obstacle"
     readonly property var kinds: ["blocking", "difficult", "obstacle", "hill", "decorative"]

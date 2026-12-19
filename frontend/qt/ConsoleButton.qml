@@ -5,6 +5,7 @@ import QtQuick.Layouts
 
 Button {
     id: control
+    property bool canvasStyle: false
     property bool primary: false
     property string variant: primary ? "primary" : "default"
     property bool active: false
@@ -13,9 +14,10 @@ Button {
     property string tooltipText: ""
     property string iconKind: ""
     readonly property color labelColor: {
-        if (control.variant === "primary") return Theme.inkOnAccent
-        if (control.variant === "danger") return "#ffffff"
-        if (control.variant === "dangerSubtle") return Theme.modeRecovery
+        if (control.variant === "primary") return Theme.primaryInk
+        if (control.variant === "danger") return Theme.dangerInk
+        if (control.variant === "dangerSubtle") return Theme.dangerText
+        if (control.canvasStyle) return control.active ? Theme.overlaySelection : Theme.canvasGlassInk
         if (control.active) return Theme.selection
         return Theme.ink
     }
@@ -34,13 +36,18 @@ Button {
         radius: control.cornerRadius
         color: {
             if (control.variant === "primary") {
-                return control.hovered ? Theme.accentHover : Theme.accent
+                return control.hovered ? Theme.primaryHover : Theme.primaryBg
             }
             if (control.variant === "danger") {
                 return control.hovered ? Theme.dangerHover : Theme.danger
             }
             if (control.variant === "dangerSubtle") {
                 return control.hovered ? Theme.dangerSoft : Theme.bgSubtle
+            }
+            if (control.canvasStyle) {
+                if (control.active) return Theme.canvasSelectionSoft
+                if (control.hovered) return Theme.canvasGlassHover
+                return control.variant === "ghost" ? "transparent" : Theme.canvasGlassSubtle
             }
             if (control.variant === "subtle") {
                 if (control.active) return Theme.accentSoft
@@ -55,11 +62,12 @@ Button {
         }
         border.width: control.visualFocus ? 2 : 1
         border.color: {
-            if (control.visualFocus) return Theme.selection
-            if (control.variant === "primary") return control.hovered ? Theme.accentHover : Theme.accentBorder
+            if (control.visualFocus) return control.canvasStyle ? Theme.overlaySelection : Theme.selection
+            if (control.variant === "primary") return control.hovered ? Theme.primaryHover : Theme.primaryBorder
             if (control.variant === "danger") return Theme.dangerHover
             if (control.variant === "dangerSubtle") return control.hovered ? Theme.danger : Theme.dangerBorder
             if (control.variant === "ghost" && !control.active && !control.hovered) return "transparent"
+            if (control.canvasStyle) return control.active ? Theme.overlaySelection : Theme.canvasGlassBorder
             if (control.active) return Theme.accentBorder
             return control.hovered ? Theme.borderStrong : Theme.border
         }
@@ -68,55 +76,12 @@ Button {
 
     contentItem: RowLayout {
         spacing: control.text.length > 0 ? 6 : 0
-        Canvas {
-            id: btnIcon
+        ConsoleIcon {
             visible: control.iconKind.length > 0
             Layout.alignment: Qt.AlignVCenter | (control.text.length > 0 ? Qt.AlignLeft : Qt.AlignHCenter)
-            Layout.preferredWidth: 14
-            Layout.preferredHeight: 14
-            antialiasing: true
-            property string kind: control.iconKind
-            property color ink: control.labelColor
+            kind: control.iconKind
+            ink: control.labelColor
             opacity: control.enabled ? 1 : 0.42
-            onKindChanged: requestPaint()
-            onInkChanged: requestPaint()
-            onPaint: {
-                const ctx = getContext("2d")
-                ctx.clearRect(0, 0, width, height)
-                ctx.strokeStyle = String(ink)
-                ctx.fillStyle = String(ink)
-                ctx.lineWidth = 1.5
-                ctx.lineCap = "round"
-                if (kind === "sun") {
-                    ctx.beginPath()
-                    ctx.arc(7, 7, 2.7, 0, Math.PI * 2)
-                    ctx.stroke()
-                    for (let i = 0; i < 8; i++) {
-                        const a = i * Math.PI / 4
-                        ctx.beginPath()
-                        ctx.moveTo(7 + Math.cos(a) * 4.5, 7 + Math.sin(a) * 4.5)
-                        ctx.lineTo(7 + Math.cos(a) * 6.0, 7 + Math.sin(a) * 6.0)
-                        ctx.stroke()
-                    }
-                } else if (kind === "moon") {
-                    ctx.beginPath()
-                    ctx.arc(7.4, 7.2, 4.6, 0.35 * Math.PI, 1.68 * Math.PI, false)
-                    ctx.arc(9.4, 5.4, 3.6, 1.48 * Math.PI, 0.55 * Math.PI, true)
-                    ctx.closePath()
-                    ctx.fill()
-                } else if (kind === "more") {
-                    for (let i = 0; i < 3; i++) {
-                        ctx.beginPath()
-                        ctx.arc(3 + i * 4, 7, 1.35, 0, Math.PI * 2)
-                        ctx.fill()
-                    }
-                } else if (kind === "close") {
-                    ctx.beginPath()
-                    ctx.moveTo(3.5, 3.5); ctx.lineTo(10.5, 10.5)
-                    ctx.moveTo(10.5, 3.5); ctx.lineTo(3.5, 10.5)
-                    ctx.stroke()
-                }
-            }
         }
         Text {
             visible: control.text.length > 0
@@ -137,10 +102,10 @@ Button {
             implicitWidth: keyLabel.implicitWidth + 10
             implicitHeight: 18
             radius: Theme.radiusXs
-            color: control.variant === "primary" ? "#26000000"
-                   : control.variant === "danger" ? "#28000000" : Theme.keycapBg
-            border.color: control.variant === "primary" ? "#40000000"
-                          : control.variant === "danger" ? "#40ffffff" : Theme.keycapBorder
+            color: control.variant === "primary" ? Theme.primaryKeyBg
+                   : control.variant === "danger" ? Theme.dangerKeyBg : Theme.keycapBg
+            border.color: control.variant === "primary" ? Theme.primaryKeyBorder
+                          : control.variant === "danger" ? Theme.dangerKeyBorder : Theme.keycapBorder
             opacity: control.enabled ? 1 : 0.42
             Text {
                 id: keyLabel
@@ -148,8 +113,8 @@ Button {
                 text: control.shortcut
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.textXs
-                color: control.variant === "primary" ? Theme.inkOnAccent
-                       : control.variant === "danger" ? "#ffffff" : Theme.inkMuted
+                color: control.variant === "primary" ? Theme.primaryInk
+                       : control.variant === "danger" ? Theme.dangerInk : Theme.inkMuted
             }
         }
     }

@@ -17,7 +17,6 @@ Rectangle {
     implicitHeight: registration ? 32 : 34
     radius: sidePicker ? Theme.radiusSm : Theme.radiusMd
     color: Theme.bgTrack
-    border.color: Theme.border
 
     RowLayout {
         id: buttons

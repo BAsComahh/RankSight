@@ -36,7 +36,7 @@ Rectangle {
             text: panel.manualReady
                   ? "Candidate ready · click a unit ID or drag it onto the yellow mask to confirm."
                   : "Draw a candidate with Points, Rectangle, or Four corners, or click a Review unit."
-            color: panel.manualReady ? Theme.selection : Theme.inkMuted
+            color: panel.manualReady ? Theme.modeRecovery : Theme.inkMuted
             font.pixelSize: Theme.textXs
             font.weight: panel.manualReady ? Font.DemiBold : Font.Normal
             wrapMode: Text.WordWrap
@@ -93,7 +93,7 @@ Rectangle {
                                 Text {
                                     anchors.centerIn: parent
                                     text: row.modelData.side
-                                    color: "#ffffff"
+                                    color: Theme.sideChipInk
                                     font.pixelSize: Theme.textXs
                                     font.weight: Font.DemiBold
                                 }
@@ -120,7 +120,7 @@ Rectangle {
                                     visible: (row.modelData.subtitle || "").length > 0 && row.modelData.subtitle !== row.modelData.name
                                     text: row.modelData.subtitle || ""
                                     color: Theme.inkMuted
-                                    font.pixelSize: 10
+                                    font.pixelSize: Theme.textXs
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
@@ -133,10 +133,10 @@ Rectangle {
                                 radius: height / 2
                                 color: row.modelData.status === "review" ? Theme.warningSoft
                                      : row.isTarget ? Theme.accentSoft
-                                     : Theme.dangerSoft
+                                     : Theme.modeRecoverySoft
                                 border.color: row.modelData.status === "review" ? Theme.warningBorder
                                             : row.isTarget ? Theme.accentBorder
-                                            : Theme.dangerBorder
+                                            : Theme.modeRecoveryBorder
                                 Text {
                                     id: badgeTxt
                                     anchors.centerIn: parent
@@ -186,9 +186,9 @@ Rectangle {
                             height: 38
                             z: 100
                             radius: Theme.radiusMd
-                            color: row.sideColor
+                            color: Theme.canvasGlass
                             opacity: 0.88
-                            border.color: "#ffffff"
+                            border.color: row.sideColor
                             border.width: 1
                             visible: pointer.drag.active
                             property var pressInfo: ({})
@@ -200,7 +200,7 @@ Rectangle {
                             Text {
                                 anchors.centerIn: parent
                                 text: "Confirm " + (ghost.pressInfo.uid || "")
-                                color: "#ffffff"
+                                color: Theme.canvasGlassInk
                                 font.pixelSize: Theme.textSm
                                 font.weight: Font.DemiBold
                             }

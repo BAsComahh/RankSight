@@ -78,7 +78,7 @@ class _MoveIndex:
         theta = np.deg2rad(self.headings)
         self.forward = np.column_stack((np.cos(theta), np.sin(theta)))
 
-    def lookup(self, cursor, inverse, size):
+    def lookup(self, cursor, inverse, size, *, heading_dead_zone=10.):
         result = self.result
         spans = result["spans"]
         if not len(spans):
@@ -88,10 +88,14 @@ class _MoveIndex:
             radius = np.linalg.norm(delta)
             if radius > max(90, 1.5 * self.size):
                 return {}
-            heading = (result["origin_heading_deg"] if radius < 10
+            heading = (result["origin_heading_deg"] if radius < heading_dead_zone
                        else np.degrees(np.arctan2(delta[1], delta[0])))
             i = np.argmin(np.abs((self.headings - heading + 180) % 360 - 180))
             center, distance = self.origin, 0.
+            # The Live heading picker has a wider radius than the legal footprint.
+            forward = self.forward[i]
+            on_pose = bool(abs(delta @ forward) <= self.depth/2 + 1e-7 and
+                           abs(delta[1]*forward[0] - delta[0]*forward[1]) <= self.width/2 + 1e-7)
         else:
             along = np.einsum("ij,ij->i", cursor - self.start, self.direction).clip(0, self.length)
             centers = self.start + self.direction * along[:, None]
@@ -107,6 +111,7 @@ class _MoveIndex:
                 return {}
             center = self.end[i] if along[i] == self.length[i] else centers[i]
             distance = distances[i]
+            on_pose = bool(inside[i])
 
         angle = np.deg2rad(self.headings[i] - result["origin_heading_deg"])
         c, s = np.cos(angle), np.sin(angle)
@@ -127,7 +132,25 @@ class _MoveIndex:
         points = [*corners, front, tip, *(w["center_mm"] for w in prefix), center]
         xy = (transform_points(points, inverse) / size).clip(0., 1.).tolist()
         return dict(corners=xy[:4], front=[xy[edge], xy[(edge+1) % 4]], direction=xy[4:6],
-                    path=xy[6:], pivots=pivots, label=label, center=xy[-1])
+                    path=xy[6:], pivots=pivots, label=label, center=xy[-1],
+                    corners_mm=corners.tolist(), span_index=int(i), distance_mm=float(distance),
+                    inside=on_pose)
+
+
+def distance_readout(result, points, size):
+    """Keep the combined console value and the two tape label lines in sync."""
+    inches = f"{result['distance_in']:.2f} in"
+    mm = f"{result['distance_mm']:.1f} mm"
+    center = points.mean(axis=0) / size
+    dx, dy = points[1] - points[0]
+    length = np.hypot(dx, dy)
+    nx, ny = (dy / length, -dx / length) if length else (0., -1.)
+    if ny > 0:
+        nx, ny = -nx, -ny
+    return dict(metric=f"{inches} · {mm}", inches=inches, millimetres=mm,
+                labelX=float(center[0]), labelY=float(center[1]),
+                labelNx=float(nx), labelNy=float(ny),
+                contacts=(points / size).tolist())
 
 
 class LiveSelection:
@@ -221,10 +244,6 @@ class LiveSelection:
         # Prefer actual QML boardSurface dimensions so fixed-pixel card & menu footprints stay exact.
         vw, vh = (self.viewport_size if self.viewport_size is not None
                   else (min(float(width), 1080.0), min(float(height), 620.0)))
-        scale = max(0.25, min(1.0, (vw - 24.0) / HUD_MENU["menuWidth"],
-                              (vh - 24.0) / HUD_MENU["menuHeight"]))
-        eff_w = max(1.0, vw / scale)
-        eff_h = max(1.0, vh / scale)
         card_px_h = 162.0
         uid = state.units.bindings.get(selected_obj)
         if uid is not None and uid in state.units.units:
@@ -233,8 +252,19 @@ class LiveSelection:
             profile = {**catalog.get("attributes", {}), **unit.get("attributes", {})}
             if profile.get("engaged") or profile.get("wavering"):
                 card_px_h = 186.0
-        cw = min(0.46, max(0.16, 278.0 / eff_w))
-        ch = min(0.46, max(0.16, card_px_h / eff_h))
+        return self.place_card((width, height), (vw, vh), self._unit_boxes(state), self.badge_boxes,
+                               selected_obj, arc_anchor, card_px_h)
+
+    @staticmethod
+    def place_card(size, viewport, boxes, badges, selected_obj, arc_anchor, card_px_h, *, protected=(), arc_left=False):
+        """Score normalized HUD positions against units, labels and the menu arc."""
+        width, height = size
+        vw, vh = viewport
+        scale = max(0.25, min(1.0, (vw - 24.0) / HUD_MENU["menuWidth"],
+                              (vh - 24.0) / HUD_MENU["menuHeight"]))
+        eff_w = max(1.0, vw / scale)
+        eff_h = max(1.0, vh / scale)
+        cw, ch = 278.0 / eff_w, card_px_h / eff_h
         min_x, max_x = cw * 0.5 + 0.01, max(cw * 0.5 + 0.01, 1.0 - cw * 0.5 - 0.01)
         min_y, max_y = ch * 0.5 + 0.015, max(ch * 0.5 + 0.015, 1.0 - ch * 0.5 - 0.015)
 
@@ -245,21 +275,24 @@ class LiveSelection:
         menu_clamp_h = min(0.45, max(0.17, HUD_MENU["arcCy"] / eff_h))
         menu_cx = float(np.clip(ux, 0.01, max(0.01, 1.0 - menu_right_ext - 0.01)))
         menu_cy = float(np.clip(uy, menu_clamp_h + 0.01, max(menu_clamp_h + 0.01, 1.0 - menu_clamp_h - 0.01)))
+        if protected:
+            menu_cx = ux
         ax0 = max(0.0, menu_cx + 2.0 / eff_w)
         ay0 = max(0.0, menu_cy - menu_half_h)
         ax1 = min(1.0, menu_cx + menu_w)
+        if arc_left:
+            ax0, ax1 = max(0., menu_cx - menu_w), menu_cx
         ay1 = min(1.0, menu_cy + menu_half_h)
         arc_box = np.array([[ax0, ay0, ax1, ay1]], dtype=float)
 
-        boxes = self._unit_boxes(state)
         self_raw = boxes.get(selected_obj)
         self_boxes = (np.array([[max(0.0, self_raw[0] - 0.005), max(0.0, self_raw[1] - 0.005),
                                  min(1.0, self_raw[2] + 0.005), min(1.0, self_raw[3] + 0.005)]], dtype=float)
                       if self_raw is not None else np.empty((0, 4), dtype=float))
         others = [box for obj, box in boxes.items() if obj != selected_obj]
         other_boxes = np.asarray(others, dtype=float) if others else np.empty((0, 4), dtype=float)
-        other_badges = [box[:4] for box in self.badge_boxes if box[4] != selected_obj]
-        badge_boxes = np.asarray(other_badges, dtype=float) if other_badges else np.empty((0, 4), dtype=float)
+        badge_boxes = np.asarray([box[:4] for box in badges], dtype=float)
+        own_badges = [i for i, box in enumerate(badges) if box[4] == selected_obj]
 
         # Ultra-sparse candidate set: adjacent menu-hugging anchors + 4 local rings + 8x6 full-screen grid
         gap = 0.012
@@ -324,7 +357,7 @@ class LiveSelection:
         dy_edge = np.maximum(0.0, np.maximum(rect_y0[:, 0] - uy, uy - rect_y1[:, 0]))
         lead_dist = np.hypot(dx_edge * aspect, dy_edge)
         ctr_dist = np.hypot((centers[:, 0] - ux) * aspect, centers[:, 1] - uy)
-        dist_cost = 2.8 * lead_dist + 3.0 * (lead_dist ** 2) + 0.95 * ctr_dist
+        dist_cost = 6.0 * lead_dist + 8.0 * lead_dist ** 2 + 1.4 * ctr_dist
         right_bias = np.where(centers[:, 0] > ux, 0.04, 0.0)
         menu_exclude = np.where(arc_cnt > 0, 1e6, 0.0) if (arc_cnt == 0).any() else 0.0
 
@@ -334,6 +367,15 @@ class LiveSelection:
                 + 4.5 * other_ratio + 0.06 * other_cnt
                 + 1.05 * badge_occ + 0.30 * badge_cnt
                 + dist_cost + right_bias)
+        if own_badges:
+            cost += 50 * (badge_inter[:, own_badges] > 0).any(axis=1)
+        if protected:
+            _, covered, _ = overlap_metrics(np.asarray(protected))
+            if (covered == 0).any():
+                cost[covered > 0] = np.inf
+            elif (self_cnt == 0).any():
+                # The current unit takes priority over its original ghost.
+                cost[self_cnt > 0] = np.inf
         best = int(np.argmin(cost))
         return float(centers[best, 0]), float(centers[best, 1])
 
@@ -344,6 +386,9 @@ class LiveSelection:
             self._generation = state.source_ref.generation
         if self.unit_id is not None and (self.unit_id not in state.units.units or unit_removed(state, self.unit_id)):
             self.clear()
+        if self.tool == "move" and self.facing is not None and self._move_observation(state) is None:
+            # An external rule edit or calibration change retired the previous query.
+            self._clear_facing()
         if self.tool in ("los", "move"):
             unavailable = self.unavailable(state, self.unit_id)
             if unavailable and (self.facing is not None or self._arrow_tokens):
@@ -402,10 +447,20 @@ class LiveSelection:
                 return current_id(obj, unit_id)
         return None
 
+    def _move_observation(self, state):
+        if self.tool == "move":
+            pin = self.match.geometry.pinned_move
+            if (pin is not None and pin["unit_id"] == self.unit_id and
+                    pin["scope"] == (state.source_ref.generation, state.board.calibration_version)):
+                return pin
+        return None
+
     def unavailable(self, state, unit_id):
         obj = self.object_id(state, unit_id)
-        if obj is None:
+        if obj is None or unit_id not in state.units.units or unit_removed(state, unit_id):
             return "Select a registered unit."
+        if unit_id == self.unit_id and self._move_observation(state) is not None:
+            return ""
         prediction = state.current.prediction or {}
         tracking = state.tracking.get(unit_id)
         if tracking is not None and tracking.active and tracking.recovery_update_error:
@@ -487,8 +542,11 @@ class LiveSelection:
                 return
         ids = [self.unit_id] + ([self.target_id] if self.tool == "distance" else [])
         kwargs = {"facing": self.facing} if self.tool in ("los", "move") else {}
+        reference = state.observation_ref
+        if self._move_observation(state) is not None:
+            reference = state.source_ref
         receipt = self.match.geometry.query(self.order if self.tool == "move" else self.tool,
-                                            ids, state.observation_ref, state.current.view_revision, **kwargs)
+                                            ids, reference, state.current.view_revision, **kwargs)
         self.note = receipt.reason if receipt.status == "rejected" else ""
 
     def done(self):
@@ -519,16 +577,23 @@ class LiveSelection:
         return True
 
     def _facing_arrows(self, state, obj):
-        tray = _tray(state, obj, self.unit_id)
-        if tray is None:
-            return []
-        image = np.asarray(tray["corners_image"], dtype=float)
-        matrix = state.board.source_to_plane
-        source = tray.get("corners_source")
+        pin = self._move_observation(state)
         try:
+            if pin is not None:
+                metric = np.asarray(pin["observer_corners_mm"], dtype=float)
+                image = transform_points(metric, inverse_projection(pin["image_to_plane"]))
+                matrix, source = pin["source_to_plane"], None
+                revision = pin["view_revision"]
+            else:
+                tray = _tray(state, obj, self.unit_id)
+                if tray is None:
+                    return []
+                image = np.asarray(tray["corners_image"], dtype=float)
+                matrix, source = state.board.source_to_plane, tray.get("corners_source")
+                metric = (transform_points(source, matrix) if source is not None and matrix is not None
+                          else np.asarray(tray["corners_plane"], dtype=float))
+                revision = state.current.geometry_revision
             inverse = inverse_projection(matrix) if matrix is not None else None
-            metric = (transform_points(source, matrix) if source is not None and matrix is not None
-                      else np.asarray(tray["corners_plane"], dtype=float))
             selected = resolve_facing_edge(metric, self.facing, matrix) if self.facing is not None else None
         except ValueError:
             return []
@@ -539,7 +604,7 @@ class LiveSelection:
         offset = max(28, 28 / min(viewport / size))
         center = image.mean(axis=0)
         metric_center = metric.mean(axis=0)
-        generation, revision = state.source_ref.generation, state.current.geometry_revision
+        generation = state.source_ref.generation
         key = (generation, self.unit_id, self._picker_epoch)
         revisions = sorted({revision, *(rev for scope, rev, _ in self._arrow_tokens.values() if scope == key)})[-3:]
         self._arrow_tokens = {token: entry for token, entry in self._arrow_tokens.items()
@@ -644,8 +709,7 @@ class LiveSelection:
                 except ValueError:
                     view.update(status="unavailable", metric="", reason="Calibration projection is unusable.")
                 else:
-                    center = points.mean(axis=0) / np.asarray(state.current.frame.shape[1::-1])
-                    view.update(showDistance=True, labelX=float(center[0]), labelY=float(center[1]))
+                    view.update(showDistance=True, **distance_readout(result, points, state.current.frame.shape[1::-1]))
         elif result.get("mode") == "move":
             view["retained"] = bool(result["retained_units"])
             if result["status"] == "estimated":
@@ -705,11 +769,13 @@ class LiveSelection:
         if self.unit_id is not None:
             obj = self.object_id(state, self.unit_id)
             unit = state.units.units.get(self.unit_id)
+            pin = self._move_observation(state)
+            observation = (pin["view_revision"] if pin is not None else
+                           (state.current.view_revision, state.current.geometry_revision, state.tracking.get(self.unit_id)))
             selection = (
                 self.unit_id, obj, unit, state.units.types[unit["type_id"]] if unit else None,
                 state.source_ref.generation, state.stage, state.mode, state.board.calibration_version,
-                state.current.view_revision, state.current.geometry_revision, state.current.frame.shape[:2],
-                state.tracking.get(self.unit_id), self.viewport_size, self._picker_epoch, self.facing,
+                observation, state.current.frame.shape[:2], self.viewport_size, self._picker_epoch, self.facing,
             )
         return (selection, self.target_id, self.anchor, self.card_anchor, self.tool, self.order, self.note,
                 query.epoch, id(query.result), id(query.result_request),

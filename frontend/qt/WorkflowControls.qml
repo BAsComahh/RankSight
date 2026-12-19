@@ -45,9 +45,10 @@ ColumnLayout {
             RowLayout {
                 visible: controls.capabilities.live
                 Layout.fillWidth: true
-                spacing: 8
+                spacing: controls.width < 900 ? 4 : 8
 
                 ConsoleButton {
+                    iconKind: "select"
                     text: "Select"
                     implicitHeight: 32
                     primary: ui.console.tool === "select"
@@ -66,13 +67,6 @@ ColumnLayout {
                 }
 
                 Item { Layout.fillWidth: true }
-
-                Rectangle {
-                    visible: controls.width < 920
-                    Layout.preferredWidth: 1
-                    Layout.preferredHeight: 20
-                    color: Theme.border
-                }
 
                 RowLayout {
                     visible: !controls.uiState.offline
@@ -164,6 +158,7 @@ ColumnLayout {
 
                 Flow {
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 0
                     spacing: 8
 
                     ConsoleButton {
@@ -179,11 +174,30 @@ ColumnLayout {
                         prefix: "debug"
                     }
 
+                    Text {
+                        visible: controls.capabilities.whatIf
+                        text: controls.uiState.sandbox?.source || ""
+                        HoverHandler { id: sourceHover }
+                        ToolTip.visible: sourceHover.hovered
+                        ToolTip.text: "Drag a tray to move it. Rotate with a corner handle. Hold Shift to snap to 15°. Changes stay in this sandbox."
+                        color: Theme.modeWhatIf
+                        font.pixelSize: Theme.textSm
+                        font.weight: Font.DemiBold
+                        height: 32
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    OverlayToggles {
+                        visible: controls.capabilities.whatIf
+                        prefix: "whatIf"
+                        showMasksPill: false
+                        uiState: controls.uiState
+                    }
+
                     // Replay header title & action delta (no button border)
                     RowLayout {
                         visible: controls.capabilities.replay
                         // The navigation buttons follow this slot, not the step's text width.
-                        width: controls.width < 920 ? Math.max(0, barContent.width - detailsToggle.implicitWidth - 8) : 340
+                        width: 360
                         height: 32
                         spacing: 8
 
@@ -201,7 +215,6 @@ ColumnLayout {
                             implicitHeight: 22
                             radius: height / 2
                             color: Theme.modeReplaySoft
-                            border.color: Theme.modeReplayBorder
                             Text {
                                 id: stepKindTxt
                                 anchors.centerIn: parent
@@ -220,7 +233,6 @@ ColumnLayout {
                             color: controls.replayInfo.stepSide === "B" ? Theme.sideBSoft
                                    : controls.replayInfo.stepSide === "A" ? Theme.sideASoft
                                    : Theme.bgSubtle
-                            border.color: Theme.selection
                             RowLayout {
                                 id: stepUnitRow
                                 anchors.centerIn: parent
@@ -229,7 +241,7 @@ ColumnLayout {
                                     width: 7; height: 7; radius: 4
                                     color: controls.replayInfo.stepSide === "B" ? Theme.sideB
                                            : controls.replayInfo.stepSide === "A" ? Theme.sideA
-                                           : Theme.selection
+                                           : Theme.inkMuted
                                 }
                                 Text {
                                     text: controls.replayInfo.stepUnit || ""
@@ -241,40 +253,46 @@ ColumnLayout {
                         }
 
                         Text {
-                            visible: (controls.replayInfo.stepSummary || "").length > 0
-                            text: controls.replayInfo.stepSummary || ""
+                            objectName: "replayStepDelta"
+                            readonly property string summary: controls.replayInfo.stepSummary || ""
+                            visible: summary.length > 0
+                            text: summary.split(" · ")[0]
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            elide: Text.ElideRight
-                            color: Theme.selection
+                            Layout.minimumWidth: implicitWidth
+                            color: Theme.modeReplay
+                            HoverHandler { id: deltaHover }
+                            ToolTip.visible: deltaHover.hovered
+                            ToolTip.delay: 300
+                            ToolTip.text: summary
                             font.family: Theme.fontMono
                             font.pixelSize: Theme.textSm
                             font.weight: Font.DemiBold
                         }
                     }
 
-                    ConsoleButton {
-                        text: "Previous"
-                        shortcut: "A"
-                        implicitHeight: 32
+                    Row {
                         visible: controls.capabilities.replay
-                        enabled: flow.state.step > 0
-                        onClicked: flow.action("previous")
-                    }
-                    ConsoleButton {
-                        text: "Next"
-                        shortcut: "D"
-                        implicitHeight: 32
-                        visible: controls.capabilities.replay
-                        enabled: flow.state.step + 1 < flow.state.steps
-                        onClicked: flow.action("next")
-                    }
-                    ConsoleButton {
-                        text: "Refresh"
-                        variant: "subtle"
-                        implicitHeight: 32
-                        visible: controls.capabilities.replay
-                        onClicked: flow.action("refresh")
+                        spacing: 8
+                        ConsoleButton {
+                            text: "Previous"
+                            shortcut: "A"
+                            implicitHeight: 32
+                            enabled: flow.state.step > 0
+                            onClicked: flow.action("previous")
+                        }
+                        ConsoleButton {
+                            text: "Next"
+                            shortcut: "D"
+                            implicitHeight: 32
+                            enabled: flow.state.step + 1 < flow.state.steps
+                            onClicked: flow.action("next")
+                        }
+                        ConsoleButton {
+                            text: "Refresh"
+                            variant: "subtle"
+                            implicitHeight: 32
+                            onClicked: flow.action("refresh")
+                        }
                     }
                     OverlayToggles {
                         visible: controls.capabilities.replay
@@ -364,7 +382,6 @@ ColumnLayout {
                         implicitHeight: 32
                         radius: Theme.radiusSm
                         color: controls.modeStyle.fill
-                        border.color: controls.modeStyle.border
                         Text {
                             id: recCandTxt
                             anchors.centerIn: parent
@@ -387,7 +404,6 @@ ColumnLayout {
                             implicitHeight: 32
                             radius: Theme.radiusSm
                             color: controls.modeStyle.fill
-                            border.color: controls.modeStyle.border
                             Text {
                                 id: calCntTxt
                                 anchors.centerIn: parent
@@ -426,6 +442,26 @@ ColumnLayout {
                     }
                 }
 
+                ConsoleButton {
+                    objectName: "sandboxUndo"
+                    visible: controls.capabilities.whatIf
+                    enabled: Boolean(controls.uiState.sandbox?.canUndo)
+                    iconKind: "undo"
+                    text: "Undo"
+                    shortcut: "Ctrl+Z"
+                    implicitHeight: 32
+                    onClicked: ui.sandboxEdit("undo", "")
+                }
+                ConsoleButton {
+                    objectName: "sandboxReset"
+                    visible: controls.capabilities.whatIf
+                    enabled: Boolean(controls.uiState.sandbox?.dirty)
+                    iconKind: "reset"
+                    text: "Reset sandbox"
+                    implicitHeight: 32
+                    onClicked: ui.sandboxEdit("reset", "")
+                }
+
                 // Expandable technical telemetry toggle in Replay
                 Button {
                     id: detailsToggle
@@ -439,10 +475,10 @@ ColumnLayout {
                                                              : "Show step timestamps, calibration and unavailable units"
                     background: Rectangle {
                         radius: Theme.radiusMd
-                        color: controls.replayDetailsOpen ? Theme.accentSoft
+                        color: controls.replayDetailsOpen ? Theme.modeReplaySoft
                                : (controls.replayInfo.unavailableCount || 0) > 0 ? Theme.warningSoft
                                : (detailsToggle.hovered ? Theme.bgElevated : Theme.bgSubtle)
-                        border.color: controls.replayDetailsOpen ? Theme.accentBorder
+                        border.color: controls.replayDetailsOpen ? Theme.modeReplayBorder
                                       : (controls.replayInfo.unavailableCount || 0) > 0 ? Theme.warningBorder
                                       : Theme.border
                     }
@@ -471,8 +507,9 @@ ColumnLayout {
                 }
 
                 ConsoleButton {
-                    text: controls.uiState.offline ? "Back to timeline" : controls.capabilities.debug ? "Resume Live" : "Back to Live"
-                    shortcut: "Esc"
+                    text: controls.uiState.offline ? "Back to Timeline" : "Back to Live"
+                    objectName: "backToLive"
+                    shortcut: controls.capabilities.whatIf ? "" : "Esc"
                     implicitHeight: 32
                     enabled: controls.capabilities.canAct
                     onClicked: flow.action("cancel")
@@ -730,7 +767,7 @@ ColumnLayout {
 
             // Secondary guidance (non-replay) or collapsible replay telemetry row
             RowLayout {
-                visible: !controls.capabilities.live && (
+                visible: !controls.capabilities.live && !controls.capabilities.whatIf && (
                     !controls.capabilities.replay
                     || controls.replayDetailsOpen
                     || (controls.replayInfo.error || "").length > 0
@@ -784,7 +821,7 @@ ColumnLayout {
                     Text {
                         visible: (controls.replayInfo.backgroundNote || "").length > 0 || (controls.replayInfo.error || "").length > 0
                         text: (controls.replayInfo.error || controls.replayInfo.backgroundNote || "")
-                        color: (controls.replayInfo.error || "").length > 0 ? Theme.modeRecovery : Theme.warning
+                        color: (controls.replayInfo.error || "").length > 0 ? Theme.dangerText : Theme.warning
                         font.pixelSize: Theme.textXs
                     }
                 }

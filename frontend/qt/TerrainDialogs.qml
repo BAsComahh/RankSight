@@ -69,7 +69,7 @@ Item {
     Connections {
         target: flow
         function onFormRequested() {
-            fields.load("Terrain", "blocking", "")
+            fields.load("Terrain", "difficult", "")
             editor.open()
         }
     }

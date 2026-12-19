@@ -1,4 +1,5 @@
 """Qt registration and Live inputs; business facts stay in application."""
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -10,10 +11,12 @@ from components.game_rules.scene import OBSTACLE_HEIGHT
 from components.homography import transform_points
 from components.homography.geometry import order_corners
 from frontend.presentation import live_units, live_units_key
+from frontend.shared.layers import focus_units
 from .board import BoardImages, BoardRenderer, clamped_rectangle
 from .live import HUD_MENU, LiveSelection, MOVE_ORDERS
 from .match_clock import MatchClock
 from .workflows import Workflows
+from .what_if_view import WhatIfSelection
 
 
 class MatchBridge(QObject):
@@ -36,6 +39,9 @@ class MatchBridge(QObject):
         self.images = BoardImages()
         self.renderer = BoardRenderer()
         self.live = LiveSelection(match)
+        self.sandbox = None
+        self._sandbox_size = None
+        self._sandbox_overlays = None
         self.selected = 1
         self._last_bound = None
         self._edit_existing = False
@@ -154,11 +160,18 @@ class MatchBridge(QObject):
 
     @Slot(float, float)
     def hoverMove(self, x, y):
+        if self.sandbox:
+            self.sandboxPointer("move", x, y, False)
+            return
         self._move_cursor = (x, y)
         self._sync_move_preview()
 
     @Slot()
     def clearMoveHover(self):
+        if self.sandbox:
+            if not self.closed and self.sandbox.hover(None):
+                self.publish_local_change()
+            return
         self._move_cursor = None
         self._sync_move_preview()
 
@@ -203,26 +216,49 @@ class MatchBridge(QObject):
 
     def _publish(self):
         state = self.match.snapshot()
-        self.live.sync(state)
+        in_sandbox = not self.offline and state.mode == "what_if"
+        if in_sandbox:
+            if self.sandbox is None or self.sandbox.scene.session_id != state.what_if.session_id:
+                if self.sandbox is None:
+                    self._live_flags = self.show_trays, self.show_labels, self.show_terrain
+                    width, height = self.live.viewport_size or (820, 540)
+                    self._sandbox_size = max(64, round(width)), max(64, round(height))
+                self.sandbox = WhatIfSelection(self.match)
+                self._sandbox_overlays = None
+                self.show_trays = self.show_labels = self.show_terrain = True
+                self.renderer.suspend_overlay()
+            self.sandbox.sync(state.what_if, self._sandbox_size)
+        else:
+            if self.sandbox:
+                self.sandbox = None
+                self.show_trays, self.show_labels, self.show_terrain = self._live_flags
+                # Both renderers publish into the same provider slots.
+                self.renderer._overlay_key = self.renderer._interactive_key = None
+                self._move_cursor = None
+                # Force retirement of any sandbox witness in the atomic signal batch.
+                self._preview_key = ()
+            self.live.sync(state)
         calibration = self.match.calibration.status if state.stage == "recalibrate" else None
         key = (state.revision, self._local_revision, calibration)
-        if key == self._published_key and not (self.renderer.overlay_ready and self.flow.kind(state) != "replay"):
+        live_overlay_ready = self.renderer.overlay_ready and self.flow.kind(state) not in ("replay", "what_if")
+        if key == self._published_key and not live_overlay_ready:
             return
         self._snapshot = state
         self._published_key = key
         pending = self.flow.publish(state, calibration)
-        if not self.offline and (units_key := live_units_key(state)) != self._uncertainty_key:
+        if not self.offline and not in_sandbox and (units_key := live_units_key(state)) != self._uncertainty_key:
             self._uncertainty_key = units_key
             if (uncertainty := live_units(state)) != self._uncertainty:
                 self._uncertainty = uncertainty
                 pending.append(self.uncertaintyChanged)
         flow_kind = self.flow.kind(state)
         self._stage_display(state, flow_kind, pending)
-        self._stage_catalog(state, pending)
-        console_key = self.live.data_key(state)
+        if not in_sandbox or self._registration_key is None:
+            self._stage_catalog(state, pending)
+        console_key = self.sandbox.data_key() if in_sandbox else self.live.data_key(state)
         if console_key != self._console_key:
             self._console_key = console_key
-            console = self.live.data(state)
+            console = self.sandbox.data() if in_sandbox else self.live.data(state)
             if console != self._console:
                 self._console = console
                 pending.append(self.consoleChanged)
@@ -251,7 +287,12 @@ class MatchBridge(QObject):
         if telemetry != self._telemetry:
             self._telemetry = telemetry
             pending.append(self.telemetryChanged)
-        self._sync_move_preview(pending)
+        if in_sandbox:
+            if self._move_preview != self.sandbox.move_preview:
+                self._move_preview = self.sandbox.move_preview
+                pending.append(self.movePreviewChanged)
+        else:
+            self._sync_move_preview(pending)
         for signal in pending:
             signal.emit()
         self.changed.emit()
@@ -260,13 +301,15 @@ class MatchBridge(QObject):
         if state.units.types is not self._catalog_types or state.units.registration_entries != self._catalog_entries:
             self._catalog_entries = state.units.registration_entries
             self._catalog_types = state.units.types
+            self._progress_key = None
             rows = []
             for type_id, entry_id in state.units.registration_entries:
                 row = self._catalog_types[type_id]
                 title = row.get("unit_name") or row.get("name") or row.get("classification") or type_id
                 subtitle = row.get("classification") or row.get("formation") or ""
                 points = row.get("attributes", {}).get("points") if entry_id else None
-                rows.append(dict(id=type_id, entryId=entry_id, side=row.get("list_id", "A"),
+                rows.append(dict(id=type_id, entryId=entry_id, cardKey=entry_id or type_id,
+                                 idBadge=type_id if row.get("list_id") else "", side=row.get("list_id", "A"),
                                  title=title, subtitle=subtitle if subtitle != title else "",
                                  pointsLabel=f"{points} pts" if type(points) is int else ""))
             if rows != self._catalog_key:
@@ -278,17 +321,35 @@ class MatchBridge(QObject):
         prediction = state.current.prediction
         unconfirmed_ids = set(state.registration_unconfirmed)
         if state.stage == "register":
-            entries = tuple((obj, uid, state.units.units[uid].get("source_entry_id"))
+            entries = tuple((obj, uid, state.units.units[uid]["type_id"], state.units.units[uid].get("source_entry_id"))
                             for obj, uid in state.units.bindings.items())
             progress_key = (entries, state.registration_unconfirmed)
             if progress_key != self._progress_key:
                 self._progress_key = progress_key
+                type_card_counts = Counter(key for key, _ in self._catalog_entries)
+                cards = {(key, entry): entry or key for key, entry in self._catalog_entries}
+                single = {key: card for (key, _), card in cards.items() if type_card_counts[key] == 1}
                 progress = {}
-                for object_id, unit_id, entry_id in entries:
-                    if entry_id:
-                        row = progress.setdefault(entry_id, {"ids": [], "unconfirmed": False})
-                        row["ids"].append(unit_id)
-                        row["unconfirmed"] |= object_id in unconfirmed_ids
+                for object_id, unit_id, type_id, entry_id in entries:
+                    # An old grouped binding without a source row cannot identify a specific card.
+                    card_key = cards.get((type_id, entry_id)) if entry_id else single.get(type_id)
+                    if card_key is None:
+                        continue
+                    item = progress.setdefault(card_key, dict(ids=[], maskIds=[], unconfirmed=False))
+                    item["ids"].append(unit_id)
+                    item["maskIds"].append(object_id)
+                    item["unconfirmed"] |= object_id in unconfirmed_ids
+                for (type_id, _), card_key in cards.items():
+                    if card_key not in progress:
+                        continue
+                    item = progress[card_key]
+                    item["assigned"] = (item["ids"] == [type_id] and type_card_counts[type_id] == 1
+                                        and bool(self._catalog_types[type_id].get("list_id")))
+                    if item["assigned"]:
+                        status = "Re-confirm" if item["unconfirmed"] else "Assigned"
+                        item["label"] = f"{status} · M{item['maskIds'][0]}"
+                    else:
+                        item["label"] = ("Re-confirm " if item["unconfirmed"] else "") + ", ".join(item["ids"])
                 if progress != self._catalog_progress:
                     self._catalog_progress = progress
                     pending.append(self.catalogProgressChanged)
@@ -382,9 +443,42 @@ class MatchBridge(QObject):
             observationTime=f"{observation.timestamp_seconds:.2f}" if observation else "—",
             geometryTime=f"{geometry['timestamp_seconds']:.2f}" if geometry else "—",
         )
+        if self.sandbox:
+            ui_state.update(sandbox=self.sandbox.controls(), masks=False,
+                            anyOverlay=self.show_trays or self.show_labels or self.show_terrain)
         return ui_state, telemetry
 
+    def _stage_sandbox(self, state, pending):
+        selection = self.sandbox
+        renderer = selection.renderer
+        key = "what_if", renderer.video_key
+        if key != self._video_key:
+            self._video_key = key
+            self.images.publish(renderer.background)
+            self._display_size = renderer.size
+            self._image_revision += 1
+        updated, layer = renderer.overlay(state.what_if, self.show_trays, self.show_labels,
+                                          self.show_terrain, selection.dragging,
+                                          selection.unit_id if selection.tool == "select" else None,
+                                          focus=focus_units(selection.unit_id, selection.target_id, state.what_if.result))
+        if updated:
+            self.images.publish(layer, kind="overlay")
+            self._has_overlay = True
+            self._overlay_revision += 1
+            if self._badges != renderer.badges:
+                self._badges = renderer.badges
+                pending.append(self.badgesChanged)
+        updated, layer = renderer.interactive(state.what_if, selection)
+        if updated:
+            self.images.publish(layer, kind="interactive")
+            self._has_interactive = True
+            self._interactive_revision += 1
+        self._shown = state
+
     def _stage_display(self, state, flow_kind, pending):
+        if self.sandbox:
+            self._stage_sandbox(state, pending)
+            return
         live = state.stage in ("playback", "recalibrate")
         selected = self.live.object_id(state, self.live.unit_id) if live else self.selected
         target = self.live.object_id(state, self.live.target_id) if live else None
@@ -394,7 +488,7 @@ class MatchBridge(QObject):
             queries.tick()
 
         in_replay = flow_kind == "replay"
-        returning_from_replay = not in_replay and self._video_key is not None and self._video_key[0] == "replay"
+        returning_from_replay = not in_replay and self._video_key is not None and self._video_key[0] in ("replay", "what_if")
         if in_replay:
             video_frame = self.flow.replay_view.render(
                 state, self.match.replay, state.current.frame,
@@ -433,6 +527,9 @@ class MatchBridge(QObject):
             pending.append(self.badgesChanged)
 
     def _publish_live_overlays(self, state, *, selected, target, queries, synchronous):
+        result = queries.result if queries and queries.result_current(state) else None
+        focus = (focus_units(self.live.unit_id, self.live.target_id, result)
+                 if state.stage == "playback" and state.mode == "live" else frozenset())
         overlay_updated, overlay_rgba = self.renderer.sync_overlay(
             state,
             selected=selected,
@@ -441,7 +538,7 @@ class MatchBridge(QObject):
             labels=self.show_labels,
             terrain=self.show_terrain,
             selected_terrain=self.flow.selected_terrain_id,
-            synchronous=synchronous,
+            synchronous=synchronous, focus=focus,
         )
         # Resolve the latest display intent before accepting an asynchronous layer.
         if not overlay_updated:
@@ -456,7 +553,7 @@ class MatchBridge(QObject):
             state,
             selected=selected,
             target=target,
-            queries=queries,
+            queries=queries, viewport=self.live.viewport_size,
             temporary_facing=not self.offline and queries is not None and self.live.tool in ("los", "move"),
             trays=self.show_trays,
             corners=self.corners if state.stage == "table" else None,
@@ -514,6 +611,13 @@ class MatchBridge(QObject):
         shown = self._shown
         width, height = self._display_size
         if not (0 <= x < width and 0 <= y < height):
+            return
+        if self.sandbox:
+            if positive:
+                self.sandbox.press(np.array([x, y]))
+                self.refresh_view(self.sandbox.release(np.array([x, y]), False))
+            else:
+                self.escapeLive()
             return
         if self.flow.click(x, y, positive, shown):
             return
@@ -762,6 +866,9 @@ class MatchBridge(QObject):
 
     @Slot()
     def undo(self):
+        if self.sandbox:
+            self.sandboxEdit("undo", "")
+            return
         if self.match.snapshot().registration_finishing:
             return
         if self._snapshot.stage == "table":
@@ -891,26 +998,68 @@ class MatchBridge(QObject):
             self.corners, self.corner_points = None, []
         self.refresh_view(receipt)
 
+    @Slot(str, float, float, bool)
+    def sandboxPointer(self, phase, x, y, shift):
+        selection = self.sandbox
+        if not selection or self.closed:
+            return
+        point = np.array([x, y])
+        if phase == "press":
+            selection.press(point)
+        elif phase == "release":
+            self.refresh_view(selection.release(point, shift))
+            return
+        elif phase == "cancel":
+            selection.cancel()
+        elif phase != "move" or not selection.motion(point, shift):
+            return
+        self.publish_local_change()
+
+    @Slot(str, str)
+    def sandboxEdit(self, action, uid):
+        if self.closed or not self.sandbox:
+            return
+        self.sandbox.cancel()
+        api = self.match.what_if
+        if action == "remove":
+            self.refresh_view(api.remove_unit(uid))
+        elif action == "undo":
+            self.refresh_view(api.undo())
+        elif action == "reset":
+            self.refresh_view(api.reset_sandbox())
+
+    @Slot()
+    def chooseSandboxFacing(self):
+        if self.sandbox and not self.closed:
+            self.refresh_view(self.sandbox.choose_facing())
+
     @Slot(str)
     def liveTool(self, tool):
         if not self.closed and (not self.offline or tool in ("select", "distance")):
+            if self.sandbox:
+                self.refresh_view(self.sandbox.set_tool(tool))
+                return
             self.live.set_tool(tool, self.match.snapshot())
             self.refresh_view()
 
     @Slot(str)
     def holdFacingToken(self, token):
-        if not self.closed and not self.offline:
+        if not self.closed and not self.offline and not self.sandbox:
             self.live.hold_facing_token(token)
 
     @Slot(str)
     def releaseFacingToken(self, token):
-        self.live.release_facing_token(token)
+        if not self.sandbox:
+            self.live.release_facing_token(token)
 
     @Slot(str)
     def selectFacing(self, token):
         if self.closed or self.offline:
             return
         state = self.match.snapshot()
+        if self.sandbox:
+            self.refresh_view(self.sandbox.set_facing(token))
+            return
         if self.flow.kind(state) == "live" and self.live.set_facing(token, state):
             self.refresh_view()
             if not state.playing:
@@ -919,6 +1068,9 @@ class MatchBridge(QObject):
     @Slot(str)
     def inspectUnit(self, unit_id):
         if not self.closed:
+            if self.sandbox:
+                self.refresh_view(self.sandbox.inspect(unit_id))
+                return
             self.live.inspect(unit_id, self.match.snapshot())
             self.refresh_view()
 
@@ -943,39 +1095,47 @@ class MatchBridge(QObject):
     @Slot(float, float)
     def moveUnitCard(self, x, y):
         if not self.closed:
-            self.live.set_card_anchor(x, y)
+            (self.sandbox or self.live).set_card_anchor(x, y)
             self.refresh_view()
 
     @Slot(float, float)
     def setViewportSize(self, width, height):
-        if not self.closed and self.live.set_viewport_size(width, height) and self.live.unit_id is not None:
+        if self.sandbox and not self.closed:
+            size = max(64, round(width)), max(64, round(height))
+            if size != self._sandbox_size:
+                self._sandbox_size = size
+                self.publish_local_change()
+        elif not self.closed and self.live.set_viewport_size(width, height) and self.live.unit_id is not None:
             self.publish_local_change()
 
     @Slot(str)
     def moveOrder(self, order):
         if not self.closed:
+            if self.sandbox:
+                self.refresh_view(self.sandbox.set_order(order))
+                return
             self.live.set_order(order, self.match.snapshot())
             self.refresh_view()
 
     @Slot()
     def clearSelection(self):
         if not self.closed:
-            self.live.clear()
+            (self.sandbox or self.live).clear()
             self.refresh_view()
 
     @Slot()
     def doneTool(self):
         if not self.closed:
-            self.live.done()
+            (self.sandbox or self.live).done()
             self.refresh_view()
 
     @Slot()
     def escapeLive(self):
         if not self.closed:
-            if self.flow.kind(self.match.snapshot()) != "live":
+            if not self.sandbox and self.flow.kind(self.match.snapshot()) != "live":
                 self.flow.action("cancel")
                 return
-            self.live.escape()
+            (self.sandbox or self.live).escape()
             self.refresh_view()
 
     def _can_control_offline(self):
@@ -1027,8 +1187,10 @@ class MatchBridge(QObject):
             self.show_terrain = flag
         else:
             return
-        self._saved_overlays = None
-        self._saved_replay_overlays = None
+        if self.sandbox:
+            self._sandbox_overlays = None
+        else:
+            self._saved_overlays = self._saved_replay_overlays = None
         self.refresh_view()
 
     @Slot()
@@ -1037,7 +1199,10 @@ class MatchBridge(QObject):
             return
         overlays = ("show_trays", "show_labels")
         saved_attr = "_saved_replay_overlays"
-        if self.flow.kind(self._snapshot) != "replay":
+        if self.sandbox:
+            overlays = (*overlays, "show_terrain")
+            saved_attr = "_sandbox_overlays"
+        elif self.flow.kind(self._snapshot) != "replay":
             overlays = ("show_masks", *overlays, "show_terrain")
             saved_attr = "_saved_overlays"
 

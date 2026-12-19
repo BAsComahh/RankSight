@@ -234,7 +234,7 @@ def _replay_board(state, replay, preview_size, *, trays=True, labels=True):
         area = max(1, (px1 - px0) * (py1 - py0))
         dot = SIDE_A_BGR[0] if side == "A" else SIDE_B_BGR[0]
         border_bgr = SELECTION_BGR if is_active else dot
-        entries.append((area, unit_box, unit_badge_label(state, unit_id), dot, border_bgr, idx, is_active))
+        entries.append((area, unit_box, unit_id, dot, border_bgr, idx, is_active))
 
     placed = place_badges(entries, occ, width, height, draw_scale)
     badges = []
@@ -244,7 +244,7 @@ def _replay_board(state, replay, preview_size, *, trays=True, labels=True):
         draw_badge_leader(panel, box, unit_box, dist, border_bgr, draw_scale, replay=True)
         badges.append(badge_dict(
             box, width, height, label, dot, border_bgr,
-            kind="unit", unit_id=unit_id, active=is_active,
+            kind="unit", unit_id=unit_id, name=unit_badge_label(state, unit_id), active=is_active,
         ))
     return panel, badges
 

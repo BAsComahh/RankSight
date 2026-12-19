@@ -131,7 +131,7 @@ def unit_list_side(state, unit_id, *, default="A", missing=""):
 
 
 def unit_badge_label(state, unit_id):
-    """Display the unit's readable army-list name on board badges, falling back to unit_id."""
+    """Resolve a readable army-list name for the expanded badge."""
     if not unit_id:
         return ""
     unit = state.units.units.get(unit_id)
@@ -224,7 +224,7 @@ def nearest_rect_points(box, target):
     return (int(round(px)), int(round(py))), (int(round(bx)), int(round(by)))
 
 
-def draw_badge_leader(canvas, box, target, distance, border_bgr, scale, *, replay=False):
+def draw_badge_leader(canvas, box, target, distance, border_bgr, scale, *, replay=False, opacity=1.):
     if distance <= round(9 * scale):
         return
     start, end = nearest_rect_points(box, target)
@@ -232,12 +232,14 @@ def draw_badge_leader(canvas, box, target, distance, border_bgr, scale, *, repla
         halo, stroke, tip = (26, 20, 12), border_bgr, (247, 243, 237)
         halo_width, stroke_width, tip_size = 3.0, 1.5, 3.2
     else:
-        halo, stroke, tip = (12, 20, 26, 220), (*border_bgr, 245), (237, 243, 247, 255)
+        halo = (12, 20, 26, round(220 * opacity))
+        stroke = (*border_bgr, round(245 * opacity))
+        tip = (237, 243, 247, round(255 * opacity))
         halo_width, stroke_width, tip_size = 3.2, 1.6, 2.5
     cv2.line(canvas, start, end, halo, max(3, round(halo_width * scale)), cv2.LINE_AA)
     cv2.line(canvas, start, end, stroke, max(1, round(stroke_width * scale)), cv2.LINE_AA)
     if not replay:
-        cv2.circle(canvas, end, max(3, round(3.5 * scale)), (12, 20, 26, 240), -1, cv2.LINE_AA)
+        cv2.circle(canvas, end, max(3, round(3.5 * scale)), (12, 20, 26, round(240 * opacity)), -1, cv2.LINE_AA)
     cv2.circle(canvas, end, max(3 if replay else 2, round(tip_size * scale)), tip, -1, cv2.LINE_AA)
 
 
@@ -356,13 +358,16 @@ def draw_corner_brackets(frame, x, y, right, bottom, color, thickness, span):
         cv2.line(frame, (cx, cy), (cx, cy + dy * span), color, thickness, cv2.LINE_AA)
 
 
-def badge_dict(box, width, height, label, dot_bgr, border_bgr, *, kind="unit", object_id=-1, unit_id="", active=False, unconfirmed=False):
+def badge_dict(box, width, height, label, dot_bgr, border_bgr, *, kind="unit", object_id=-1, unit_id="",
+               name="", active=False, unconfirmed=False, opacity=1.):
     return {
         "x": box[0] / width,
         "y": box[1] / height,
         "w": (box[2] - box[0]) / width,
         "h": (box[3] - box[1]) / height,
         "text": str(label),
+        "fullText": f"{unit_id} · {name}" if unit_id and name and name != unit_id else str(label),
+        "opacity": opacity,
         "dot": bgr_hex(dot_bgr) if dot_bgr is not None else "",
         "border": bgr_hex(border_bgr),
         "kind": kind,
@@ -400,7 +405,7 @@ def _retained_image_tray(state, prediction, object_id):
                          state.board.calibration_version, image_to_plane=state.board.image_to_plane)
 
 
-def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, terrain=True, selected_terrain=""):
+def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="", focus=frozenset()):
     """Build transparent BGRA overlay (terrain + masks + trays + leader lines) & crisp QML badge coords."""
     width, height = size
     scale = max(1.0, height / 720.0)
@@ -464,6 +469,7 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
         unit_id = bindings.get(object_id, "")
         side = unit_list_side(state, unit_id)
         color = _object_color(object_id, side)
+        opacity = .42 if focus and unit_id not in focus else 1.
         is_reg_selected = state.stage == "register" and object_id == selected
 
         mask_arr = mask
@@ -478,19 +484,13 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
             sub = mask_arr[y0:y1, x0:x1].astype(np.uint8)
             occ[y0:y1, x0:x1][sub != 0] = 1
             if masks:
-                if state.stage == "register":
-                    fill_alpha = 88 if is_reg_selected else 56
-                else:
-                    fill_alpha = 40 if trays else 58
+                fill_alpha = round(38 * opacity)
                 roi = rgba[y0:y1, x0:x1]
                 roi[sub != 0] = (*color, fill_alpha)
                 contours, _ = cv2.findContours(sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=(x0, y0))
-                if is_reg_selected:
-                    cv2.drawContours(rgba, contours, -1, (16, 24, 32, 235), max(4, round(4.8 * scale)), cv2.LINE_AA)
-                    cv2.drawContours(rgba, contours, -1, (*SELECTION_BGR, 255), max(2, round(2.6 * scale)), cv2.LINE_AA)
-                else:
-                    cv2.drawContours(rgba, contours, -1, (14, 22, 28, 170), max(2, round(2.8 * scale)), cv2.LINE_AA)
-                    cv2.drawContours(rgba, contours, -1, (*color, 235), max(1, round(1.8 * scale)), cv2.LINE_AA)
+                contour = SELECTION_BGR if is_reg_selected else color
+                cv2.drawContours(rgba, contours, -1, (*contour, round(200 * opacity)),
+                                 max(1, round(scale)), cv2.LINE_AA)
 
         tray = pred_trays.get(object_id)
         if tray is not None:
@@ -504,14 +504,14 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
                 x1 = tx1 if x1 is None else max(x1, tx1)
                 y1 = ty1 if y1 is None else max(y1, ty1)
             if trays and len(polygon):
-                cv2.polylines(rgba, [polygon], True, (12, 20, 26, 215), max(3, round(3.8 * scale)), cv2.LINE_AA)
-                cv2.polylines(rgba, [polygon], True, (*color, 255), max(2, round(2.0 * scale)), cv2.LINE_AA)
+                cv2.polylines(rgba, [polygon], True, (12, 20, 26, round(215 * opacity)), max(3, round(3.8 * scale)), cv2.LINE_AA)
+                cv2.polylines(rgba, [polygon], True, (*color, round(255 * opacity)), max(2, round(2.0 * scale)), cv2.LINE_AA)
         elif trays:
             held = _retained_image_tray(state, prediction, object_id)
             if held is not None:
                 corners = np.asarray(held["corners_image"])
-                draw_dashed_poly(rgba, corners, (*color, 185), halo=(12, 20, 26, 135),
-                                  thickness=max(1, round(1.6 * scale)), dash=round(9 * scale), gap=round(8 * scale))
+                draw_dashed_poly(rgba, corners, (*color, round(185 * opacity)), halo=(12, 20, 26, round(135 * opacity)),
+                                  thickness=max(2, round(2 * scale)), dash=round(9 * scale), gap=round(8 * scale))
                 if labels and unit_id:
                     left, top = np.floor(corners.min(axis=0)).astype(int)
                     right, bottom = np.ceil(corners.max(axis=0)).astype(int) + 1
@@ -523,7 +523,7 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
         if labels and x0 is not None:
             unit_box = (max(0, x0), max(0, y0), min(width, x1), min(height, y1))
             area = max(1, (unit_box[2] - unit_box[0]) * (unit_box[3] - unit_box[1]))
-            label = unit_badge_label(state, unit_id) if unit_id else f"Mask {object_id}"
+            label = unit_id or f"Mask {object_id}"
             dot = SIDE_A_BGR[0] if side == "A" else SIDE_B_BGR[0] if side == "B" else None
             items.append((area, unit_box, label, dot, SELECTION_BGR if is_reg_selected else color, object_id, is_reg_selected))
 
@@ -546,10 +546,13 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
         for kind, group in groups:
             for box, entry, dist in group:
                 _, unit_box, label, dot, border_bgr, object_id, is_active = entry
-                draw_badge_leader(rgba, box, unit_box, dist, border_bgr, scale)
+                uid = bindings.get(object_id, "")
+                opacity = .42 if focus and uid not in focus else 1.
+                draw_badge_leader(rgba, box, unit_box, dist, border_bgr, scale, opacity=opacity)
                 badges.append(badge_dict(
                     box, width, height, label, dot, border_bgr,
-                    kind=kind, object_id=object_id, unit_id=bindings.get(object_id, ""),
+                    kind=kind, object_id=object_id, unit_id=uid,
+                    name=unit_badge_label(state, uid), opacity=opacity,
                     active=is_active, unconfirmed=object_id in unconfirmed_ids,
                 ))
 
@@ -608,12 +611,13 @@ class BoardRenderer:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     @staticmethod
-    def overlay_key(state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain=""):
+    def overlay_key(state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="", focus=frozenset()):
         size = state.current.frame.shape[1::-1]
         return (
             state.source_ref.generation,
             state.current.overlay_epoch,
             selected,
+            focus,
             selected_terrain if state.stage == "register" else "",
             size,
             state.stage,
@@ -647,10 +651,10 @@ class BoardRenderer:
 
     @staticmethod
     def _bake_task(key, args):
-        state, size, selected, masks, trays, labels, terrain, selected_terrain = args
+        state, size, selected, masks, trays, labels, terrain, selected_terrain, focus = args
         rgba, badges = _bake_static_overlay(
             state, size, selected=selected, masks=masks, trays=trays,
-            labels=labels, terrain=terrain, selected_terrain=selected_terrain,
+            labels=labels, terrain=terrain, selected_terrain=selected_terrain, focus=focus,
         )
         hit_units = None
         prediction = state.current.prediction
@@ -666,13 +670,13 @@ class BoardRenderer:
         return key, rgba, badges, hit_units
 
     def sync_overlay(self, state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="",
-                     synchronous=False):
+                     focus=frozenset(), synchronous=False):
         """Return (updated, overlay_rgba_or_None); updates self.badges in lockstep."""
         if self._closed:
             return False, None
         key = self.overlay_key(
             state, selected=selected, masks=masks, trays=trays,
-            labels=labels, terrain=terrain, selected_terrain=selected_terrain,
+            labels=labels, terrain=terrain, selected_terrain=selected_terrain, focus=focus,
         )
         # Only the observation revision may lag during continuous playback.
         self._display_intent = key[:-1]
@@ -686,7 +690,7 @@ class BoardRenderer:
         if key == self._overlay_key:
             self._in_flight_key = None
             return False, None
-        args = (state, state.current.frame.shape[1::-1], selected, masks, trays, labels, terrain, selected_terrain)
+        args = (state, state.current.frame.shape[1::-1], selected, masks, trays, labels, terrain, selected_terrain, focus)
         if synchronous:
             self._overlay_key, rgba, self.badges, self.hit_units = self._bake_task(key, args)
             return True, rgba
@@ -746,7 +750,7 @@ class BoardRenderer:
             self._bounds_key = key
 
     def render_interactive(self, state, *, selected, target=None, queries=None, trays=True,
-                           corners=(), points=(), flow=None, temporary_facing=False):
+                           corners=(), points=(), flow=None, temporary_facing=False, viewport=None):
         """Lightweight vector / corner / query overlay built only when interactive inputs change."""
         flow_key = flow.interactive_key(state) if flow is not None else None
         # Live tools own facing even before their first current result arrives.
@@ -754,6 +758,8 @@ class BoardRenderer:
                           and not temporary_facing)
         has_query = (queries is not None and queries.result is not None and queries.result_request is not None
                      and queries.result_current(state))
+        screen_scale = (viewport[0] / state.current.frame.shape[1]
+                        if viewport and has_query and "point_a_mm" in queries.result else 1.)
         recovery_only = (state.stage == "playback" and flow_key is not None and flow_key[0] == "recovery"
                          and selected is None and target is None and queries is None and not has_fronts)
         key = (
@@ -762,7 +768,7 @@ class BoardRenderer:
             selected,
             target,
             trays,
-            has_fronts,
+            has_fronts, screen_scale,
             (queries.epoch, id(queries.result)) if has_query else None,
             tuple(prompt["click_id"] for prompt in state.registration_prompts) if state.stage == "register" else (),
             repr(corners) if state.stage == "table" else None,
@@ -805,7 +811,7 @@ class BoardRenderer:
             cv2.rectangle(rgba, (bx1, by1), (bx2, by2), (*_TARGET_BGR, 255), max(2, round(2.0 * scale)), cv2.LINE_AA)
 
         if has_query:
-            self.query_layers.draw_bgra(rgba, queries, state)
+            self.query_layers.draw_bgra(rgba, queries, state, screen_scale)
 
         if has_fronts:
             trays_map = state.current.prediction.get("trays", {})

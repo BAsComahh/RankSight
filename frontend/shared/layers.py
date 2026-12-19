@@ -31,10 +31,65 @@ def _over(canvas, pixels, colors, opacity):
     canvas[pixels] = np.rint(np.column_stack((rgb, alpha * 255))).astype(np.uint8)
 
 
+def focus_units(selected, target, result):
+    """Only targets represented by the current query overlay share focus."""
+    if not selected:
+        return frozenset()
+    ids = {selected}
+    if target:
+        ids.add(target)
+    if result and result.get("mode") == "los_many" and result.get("status") == "ok":
+        ids.update(t["unit_id"] for t in result["targets"] if t["status"] in _TRAY_COLORS)
+        ids.update(t["unit_id"] for t in result["ignored_no_height_units"])
+    return frozenset(ids)
+
+
+def _tape_marks(line_mm, project, screen_scale):
+    """Project physical half-inch stations before rounding, including both contacts."""
+    start, end = np.asarray(line_mm, dtype=float)
+    length = np.linalg.norm(end - start)
+    if length < 1e-8:
+        return []
+    offsets = np.r_[0., np.arange(12.7, length - 1e-8, 12.7), length]
+    points = project(start + offsets[:, None] * ((end - start) / length))
+    delta = points[-1] - points[0]
+    pixels = np.linalg.norm(delta)
+    if pixels < 1e-8:
+        return []
+    normal = np.array([-delta[1], delta[0]]) / (pixels * screen_scale)
+    spacing = np.linalg.norm(np.diff(points, axis=0), axis=1) * screen_scale
+    marks = []
+    for i, center in enumerate(points):
+        cap = i in (0, len(points) - 1)
+        if not cap and i % 2 and min(spacing[i-1], spacing[i]) < 4 - 1e-8:
+            continue
+        arm = normal * (8 if cap else 3 if i % 2 else 5)
+        marks.append((np.stack((center - arm, center + arm)), cap))
+    return marks
+
+
 class _Overlay:
-    def __init__(self, shape, project):
+    def __init__(self, shape, project, screen_scale=1.):
         self.bgra = np.zeros((*shape, 4), np.uint8)
-        self.project = project
+        self.project_float = project
+        self.screen_scale = screen_scale
+
+    def project(self, points):
+        return np.rint(self.project_float(points)).astype(np.int32)
+
+    def tape(self, line_mm):
+        marks = _tape_marks(line_mm, self.project_float, self.screen_scale)
+        if not marks:
+            self.dot(self.project(line_mm)[0], _HALO, 4)
+            self.dot(self.project(line_mm)[0], (235, 248, 255), 2)
+            return
+        strokes = [(self.project(line_mm), 2)]
+        strokes.extend((np.rint(points).astype(np.int32), 2 if cap else 1) for points, cap in marks)
+        # Draw every halo first so cross strokes never cut the spine.
+        for halo in (True, False):
+            for points, width in strokes:
+                thickness = max(1, round((width + 2 * halo) / self.screen_scale))
+                self.line(points, _HALO if halo else (235, 248, 255), 235 if halo else 255, thickness)
 
     def _paint(self, points, pad, color, alpha, draw):
         x, y, width, height = cv2.boundingRect(points)
@@ -124,7 +179,8 @@ class _Overlay:
             return
         line = result.get("line_mm")
         if "point_a_mm" in result:
-            line = [result["point_a_mm"], result["point_b_mm"]]
+            self.tape([result["point_a_mm"], result["point_b_mm"]])
+            return
         if line is not None:
             color = (153, 224, 96) if result.get("status") in ("ok", "clear") else (80, 145, 255)
             self.witness(line, color)
@@ -174,20 +230,20 @@ class QueryLayers:
     def __init__(self):
         self._key = self._result = self._overlay = None
 
-    def _draw(self, canvas, queries, view, opacity_scale):
+    def _draw(self, canvas, queries, view, opacity_scale, screen_scale=1.):
         if queries.result is None or queries.result_request is None or not queries.result_current(view):
             return
         request, result = queries.result_request, queries.result
-        key = (request["epoch"], request["view_revision"], canvas.shape[:2])
+        key = (request["epoch"], request["view_revision"], canvas.shape[:2], screen_scale)
         if key != self._key or result is not self._result:
             scale = np.asarray(canvas.shape[1::-1]) / np.asarray(view.current.frame.shape[1::-1])
 
             def project(points):
-                return np.rint(transform_points(points, inverse) * scale).astype(np.int32)
+                return transform_points(points, inverse) * scale
 
             try:
                 inverse = inverse_projection(request["image_to_plane"])
-                painter = _Overlay(canvas.shape[:2], project)
+                painter = _Overlay(canvas.shape[:2], project, screen_scale)
                 painter.result(result)
             except ValueError:
                 # Never publish a partially projected overlay.
@@ -200,5 +256,5 @@ class QueryLayers:
     def draw(self, preview, queries, view):
         self._draw(preview, queries, view, 0.6)
 
-    def draw_bgra(self, bgra, queries, view):
-        self._draw(bgra, queries, view, 1.0)
+    def draw_bgra(self, bgra, queries, view, screen_scale=1.):
+        self._draw(bgra, queries, view, 1.0, screen_scale)

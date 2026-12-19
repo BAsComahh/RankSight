@@ -54,22 +54,10 @@ Rectangle {
     component EntryText: Item {
         id: entry
         required property var entryData
+        required property color sideColor
         property var progress: null
         property bool floating: false
         implicitHeight: content.implicitHeight
-
-        Text {
-            id: points
-            objectName: entry.floating ? "" : "registrationCardPoints"
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.margins: 7
-            text: entry.entryData.pointsLabel || ""
-            visible: text.length > 0
-            color: entry.floating ? "#ffffff" : Theme.inkSecondary
-            font.family: Theme.fontMono
-            font.pixelSize: Theme.textXs
-        }
 
         Column {
             id: content
@@ -80,10 +68,38 @@ Rectangle {
             anchors.rightMargin: entry.floating ? 9 : 8
             spacing: 2
 
+            Item {
+                width: parent.width
+                height: Math.max(badge.implicitHeight, points.implicitHeight)
+                visible: badge.text.length > 0 || points.text.length > 0
+                Text {
+                    id: badge
+                    objectName: entry.floating ? "" : "registrationCardId"
+                    anchors.left: parent.left
+                    anchors.right: points.left
+                    anchors.rightMargin: 4
+                    text: entry.entryData.idBadge || ""
+                    color: entry.floating ? Theme.canvasGlassInk : entry.sideColor
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.textXs
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+                Text {
+                    id: points
+                    objectName: entry.floating ? "" : "registrationCardPoints"
+                    anchors.right: parent.right
+                    text: entry.entryData.pointsLabel || ""
+                    color: entry.floating ? Theme.canvasGlassInk : Theme.inkSecondary
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.textXs
+                }
+            }
+
             Text {
-                width: parent.width - (points.visible ? points.implicitWidth + 5 : 0)
+                width: parent.width
                 text: entry.entryData.title
-                color: entry.floating ? "#ffffff" : Theme.ink
+                color: entry.floating ? Theme.canvasGlassInk : Theme.ink
                 font.pixelSize: Theme.textXs
                 font.weight: Font.DemiBold
                 wrapMode: Text.WordWrap
@@ -95,8 +111,8 @@ Rectangle {
                 width: parent.width
                 visible: (entry.entryData.subtitle || "").length > 0
                 text: entry.entryData.subtitle || ""
-                color: entry.floating ? "#dce8f2" : Theme.inkSecondary
-                font.pixelSize: 10
+                color: entry.floating ? Theme.canvasGlassInkSecondary : Theme.inkSecondary
+                font.pixelSize: Theme.textXs
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
@@ -106,11 +122,11 @@ Rectangle {
                 objectName: entry.floating ? "" : "registrationCardProgress"
                 width: parent.width
                 visible: entry.progress !== null
-                text: entry.progress ? (entry.progress.unconfirmed ? "Re-confirm " : "") +
-                                       entry.progress.ids.join(", ") : ""
-                color: entry.progress && entry.progress.unconfirmed ? Theme.warning : Theme.success
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.textXs
+                text: entry.progress ? entry.progress.label : ""
+                color: entry.progress && entry.progress.unconfirmed ? Theme.warning
+                       : (entry.progress && entry.progress.assigned ? Theme.success : Theme.inkSecondary)
+                font.family: entry.progress && entry.progress.assigned ? Theme.fontBody : Theme.fontMono
+                font.pixelSize: Theme.text2xs
                 elide: Text.ElideRight
             }
         }
@@ -124,7 +140,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Text {
-                text: "Assign a type"
+                text: "Assign a unit"
                 color: Theme.ink
                 font.family: Theme.fontDisplay
                 font.pixelSize: Theme.textLg
@@ -152,7 +168,7 @@ Rectangle {
         }
 
         Text {
-            text: "Select a mask, then click or drag a type onto it."
+            text: "Select a mask, then click or drag a card onto it."
             color: Theme.inkMuted
             font.pixelSize: Theme.textXs
             wrapMode: Text.WordWrap
@@ -190,7 +206,7 @@ Rectangle {
                             Text {
                                 anchors.centerIn: parent
                                 text: sideColumn.side
-                                color: "#ffffff"
+                                color: Theme.sideChipInk
                                 font.pixelSize: Theme.textXs
                                 font.weight: Font.DemiBold
                             }
@@ -231,13 +247,14 @@ Rectangle {
                                 delegate: Rectangle {
                                     id: card
                                     required property var modelData
-                                    readonly property var progress: panel.entryProgress[modelData.entryId] || null
+                                    readonly property var progress: panel.entryProgress[modelData.cardKey || modelData.entryId || modelData.id] || null
                                     objectName: "registrationCard_" + (modelData.entryId || modelData.id)
                                     width: parent.width
                                     height: Math.max(48, entryText.implicitHeight + 12)
                                     radius: Theme.radiusSm
                                     color: pointer.containsMouse ? sideColumn.sideSoft : Theme.bgSubtle
-                                    border.color: pointer.containsMouse ? sideColumn.sideColor : Theme.border
+                                    border.color: pointer.containsMouse ? sideColumn.sideColor
+                                                  : (progress && progress.assigned && !progress.unconfirmed ? Theme.borderSoft : "transparent")
                                     opacity: panel.state.ready && panel.state.editable ? 1 : 0.52
                                     clip: true
 
@@ -252,6 +269,7 @@ Rectangle {
                                         id: entryText
                                         anchors.fill: parent
                                         entryData: card.modelData
+                                        sideColor: sideColumn.sideColor
                                         progress: card.progress
                                     }
 
@@ -291,9 +309,8 @@ Rectangle {
                                         radius: Theme.radiusSm
                                         z: 100
                                         visible: pointer.drag.active
-                                        color: sideColumn.sideColor
-                                        opacity: 0.84
-                                        border.color: "#ffffff"
+                                        color: Theme.canvasGlass
+                                        border.color: sideColumn.sideColor
                                         border.width: 1
                                         property string typeId: card.modelData.id
                                         property string entryId: card.modelData.entryId || ""
@@ -305,6 +322,8 @@ Rectangle {
                                         EntryText {
                                             anchors.fill: parent
                                             entryData: card.modelData
+                                            sideColor: sideColumn.sideColor
+                                            progress: card.progress
                                             floating: true
                                         }
 
@@ -314,8 +333,8 @@ Rectangle {
                                             width: 8
                                             height: 8
                                             radius: 4
-                                            color: Theme.selection
-                                            border.color: "#101922"
+                                            color: Theme.catalogDropAccent
+                                            border.color: Theme.catalogDropBorder
                                             border.width: 1
                                         }
                                     }
@@ -349,7 +368,7 @@ Rectangle {
                 radius: Theme.radiusXs
                 width: panel.state.total > 0 ? parent.width * Math.min(1, panel.state.assigned / panel.state.total) : 0
                 color: panel.allReady ? Theme.success
-                       : (panel.unconfirmedList.length > 0 ? Theme.warning : Theme.accent)
+                       : (panel.unconfirmedList.length > 0 ? Theme.warning : Theme.inkSecondary)
             }
         }
 

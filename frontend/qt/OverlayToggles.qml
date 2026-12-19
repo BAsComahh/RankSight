@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Rectangle {
+Item {
     id: root
     required property var uiState
     property string prefix: ""
@@ -19,39 +19,32 @@ Rectangle {
 
     implicitWidth: stripRow.implicitWidth + 6
     implicitHeight: 32
-    radius: Theme.radiusMd
-    color: Theme.bgTrack
-    border.color: Theme.border
 
     component LayerChip: Button {
         id: pill
+        required property string iconKind
         property bool checkedState: true
-        property bool master: false
         property string tooltipText: ""
-        implicitHeight: 26
-        leftPadding: master ? 9 : 8
-        rightPadding: master ? 9 : 8
+        implicitHeight: 28
+        leftPadding: 7
+        rightPadding: 7
+        Accessible.checkable: true
+        Accessible.checked: checkedState
         ToolTip.visible: hovered && tooltipText.length > 0
         ToolTip.text: tooltipText
         ToolTip.delay: 420
         background: Rectangle {
-            radius: Theme.radiusSm
-            color: pill.checkedState
-                   ? (pill.hovered ? Theme.bgHover : Theme.bgElevated)
-                   : (pill.hovered ? Theme.bgSubtle : "transparent")
-            border.width: pill.checkedState ? 1 : 0
-            border.color: pill.master
-                          ? (pill.checkedState ? Theme.modeLiveBorder : "transparent")
-                          : (pill.checkedState ? Theme.borderStrong : "transparent")
+            radius: height / 2
+            color: pill.checkedState ? (pill.hovered ? Theme.borderStrong : Theme.layerActive)
+                 : pill.hovered ? Theme.bgSubtle : "transparent"
+            border.width: pill.visualFocus ? 2 : 0
+            border.color: Theme.selection
         }
         contentItem: RowLayout {
-            spacing: 5
-            Rectangle {
-                width: 6; height: 6; radius: 3
-                color: pill.checkedState
-                       ? (pill.master ? Theme.modeLiveDot : Theme.selection)
-                       : Theme.borderStrong
-                opacity: pill.checkedState ? 1.0 : 0.65
+            spacing: 4
+            ConsoleIcon {
+                kind: pill.iconKind
+                ink: pill.checkedState ? Theme.ink : Theme.inkMuted
             }
             Text {
                 text: pill.text
@@ -71,7 +64,7 @@ Rectangle {
         LayerChip {
             objectName: root.prefix + "OverlayAll"
             text: "Overlays"
-            master: true
+            iconKind: "layers"
             checkedState: root.anyOverlay
             tooltipText: root.anyOverlay ? "Hide all overlays (O)" : "Restore overlays (O)"
             onClicked: ui.toggleAllOverlays()
@@ -88,6 +81,7 @@ Rectangle {
             objectName: root.prefix + "OverlayMasks"
             visible: root.showMasksPill
             text: "Masks"
+            iconKind: "masks"
             checkedState: root.masksOn
             tooltipText: "Show or hide unit segmentation masks"
             onClicked: ui.setOverlay("masks", !root.masksOn)
@@ -96,6 +90,7 @@ Rectangle {
             objectName: root.prefix + "OverlayTrays"
             visible: root.showTraysPill
             text: "Trays"
+            iconKind: "trays"
             checkedState: root.traysOn
             tooltipText: "Show or hide fitted unit trays"
             onClicked: ui.setOverlay("trays", !root.traysOn)
@@ -104,6 +99,7 @@ Rectangle {
             objectName: root.prefix + "OverlayLabels"
             visible: root.showLabelsPill
             text: "Labels"
+            iconKind: "labels"
             checkedState: root.labelsOn
             tooltipText: "Show or hide unit and terrain name badges"
             onClicked: ui.setOverlay("labels", !root.labelsOn)
@@ -112,6 +108,7 @@ Rectangle {
             objectName: root.prefix + "OverlayTerrain"
             visible: root.showTerrainPill
             text: "Terrain"
+            iconKind: "terrain"
             checkedState: root.terrainOn
             tooltipText: "Show or hide saved terrain polygons and labels"
             onClicked: ui.setOverlay("terrain", !root.terrainOn)

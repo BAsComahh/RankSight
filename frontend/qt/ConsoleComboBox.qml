@@ -4,6 +4,9 @@ import QtQuick.Controls
 
 ComboBox {
     id: control
+    property bool canvasStyle: false
+    readonly property color focusInk: canvasStyle ? Theme.overlaySelection : Theme.selection
+    readonly property color labelInk: canvasStyle ? Theme.canvasGlassInk : Theme.ink
     property bool openUpward: false
     implicitHeight: 32
 
@@ -18,7 +21,7 @@ ComboBox {
             leftPadding: 10
             rightPadding: 10
             text: itemDel.modelData !== undefined ? String(itemDel.modelData) : ""
-            color: itemDel.highlighted ? Theme.selection : Theme.ink
+            color: itemDel.highlighted ? control.focusInk : control.labelInk
             font.family: Theme.fontBody
             font.pixelSize: Theme.textSm
             font.weight: control.currentIndex === itemDel.index ? Font.DemiBold : Font.Normal
@@ -27,8 +30,8 @@ ComboBox {
         }
         background: Rectangle {
             radius: Theme.radiusXs
-            color: itemDel.highlighted ? Theme.accentSoft
-                 : itemDel.hovered ? Theme.bgHover : "transparent"
+            color: itemDel.highlighted ? (control.canvasStyle ? Theme.canvasSelectionSoft : Theme.accentSoft)
+                 : itemDel.hovered ? (control.canvasStyle ? Theme.canvasGlassHover : Theme.bgHover) : "transparent"
         }
     }
 
@@ -39,8 +42,8 @@ ComboBox {
         width: 10
         height: 6
         antialiasing: true
-        property color strokeColor: (control.pressed || control.popup.visible || control.hovered)
-                                    ? Theme.selection : Theme.inkSecondary
+        property color strokeColor: (control.pressed || control.popup.visible)
+                                    ? control.focusInk : control.canvasStyle ? Theme.canvasGlassInkSecondary : Theme.inkSecondary
         property bool flipped: control.popup.visible
         onStrokeColorChanged: requestPaint()
         onFlippedChanged: requestPaint()
@@ -69,7 +72,7 @@ ComboBox {
         leftPadding: 10
         rightPadding: 28
         text: control.displayText
-        color: control.enabled ? Theme.ink : Theme.inkMuted
+        color: control.enabled ? control.labelInk : control.canvasStyle ? Theme.canvasGlassInkMuted : Theme.inkMuted
         font.family: Theme.fontBody
         font.pixelSize: Theme.textSm
         verticalAlignment: Text.AlignVCenter
@@ -79,9 +82,10 @@ ComboBox {
     background: Rectangle {
         implicitHeight: 32
         radius: Theme.radiusSm
-        color: Theme.bgTrack
+        color: control.canvasStyle ? Theme.canvasGlassSubtle : Theme.bgTrack
         border.width: (control.activeFocus || control.popup.visible) ? 1.5 : 1
-        border.color: (control.activeFocus || control.popup.visible) ? Theme.selection
+        border.color: (control.activeFocus || control.popup.visible) ? control.focusInk
+                    : control.canvasStyle ? Theme.canvasGlassBorder
                     : (control.hovered ? Theme.borderStrong : Theme.border)
     }
 
@@ -101,8 +105,8 @@ ComboBox {
 
         background: Rectangle {
             radius: Theme.radiusSm
-            color: Theme.bgElevated
-            border.color: Theme.borderStrong
+            color: control.canvasStyle ? Theme.canvasGlass : Theme.bgElevated
+            border.color: control.canvasStyle ? Theme.canvasGlassBorder : Theme.borderStrong
             border.width: 1
         }
     }

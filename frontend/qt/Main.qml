@@ -22,6 +22,10 @@ ApplicationWindow {
         readonly property string kind: flow.state.kind || "live"
         readonly property bool live: playbackStage && kind === "live"
         readonly property bool replay: kind === "replay"
+        readonly property bool whatIf: !window.s.offline && kind === "what_if"
+        readonly property bool whatIfKeys: keys && whatIf && !liveConsole.detailsOpen
+        readonly property string removeId: window.activeFocusItem?.sandboxRemoveId || ui.console.unitId || ""
+        readonly property bool whatIfQueryKeys: whatIfKeys && ui.console.canQuery
         readonly property bool recovery: kind === "recovery"
         readonly property bool debug: kind === "debug"
         readonly property bool recalibrate: kind === "recalibrate"
@@ -40,7 +44,7 @@ ApplicationWindow {
         readonly property bool canAct: !flow.state.busy
         readonly property bool recoveryRect: playbackStage && recovery && recoveryTool === "Rectangle" && canAct
         readonly property bool recoveryQuad: playbackStage && recovery && recoveryTool === "Quad" && canAct
-        readonly property bool liveLayers: !playbackStage || live || recovery || debug
+        readonly property bool liveLayers: !playbackStage || live || whatIf || recovery || debug
         readonly property bool offlineTimeline: window.s.offline && live
         readonly property bool modalOpen: resetDialog.visible || armyFile.visible || registrationFile.visible
                                           || terrainDialogs.formOpen || workflowControls.offlineSpeedPopupOpen
@@ -48,17 +52,16 @@ ApplicationWindow {
         readonly property bool keys: !modalOpen && !textInput
         readonly property bool finishKeys: keys && (!terrain || terrainPrompt)
         readonly property bool offlineKeys: keys && offlineTimeline && !workflowControls.offlineScrubbing
-        readonly property bool queryKeys: keys && live && ui.console.canQuery
+        readonly property bool queryKeys: (keys && live && ui.console.canQuery) || whatIfQueryKeys
         readonly property bool replayKeys: keys && replay
     }
     readonly property bool tableDimensions: modes.table && s.tableMode === "dimensions"
     readonly property bool liveProfileOpen: modes.live && Boolean(flow.state.profileOpen)
     readonly property bool liveUnitsOpen: !s.offline && modes.live && !flow.state.profileOpen && ui.uncertainty.totalCount > 0
-    readonly property bool liveSideOpen: liveProfileOpen || liveUnitsOpen
-    readonly property real liveSideWidth: liveProfileOpen
-        ? (window.width < 1000 ? 276 : 304)
-        : (window.width < 1000 ? 272 : 300)
-    readonly property bool liveConsoleNeeded: modes.live && (
+    readonly property bool liveSideOpen: liveProfileOpen || liveUnitsOpen || modes.whatIf
+    readonly property int sideGap: 16
+    readonly property real liveSideWidth: window.width < 1000 ? 276 : 300
+    readonly property bool liveConsoleNeeded: (modes.live || modes.whatIf) && (
         ui.console.tool !== "select" || (ui.console.selected && !ui.console.canQuery)
     )
     property var tableWidthDraft: null
@@ -73,7 +76,8 @@ ApplicationWindow {
     readonly property var badgeStyle: Theme.modeStyle(modes.table ? "table" : modes.terrain ? "terrain"
                                                      : !modes.playbackStage ? "register" : modes.kind)
 
-    title: "RankSight · " + badgeStyle.title
+    readonly property string modeTitle: s.offline ? (modes.replay ? "History" : "Timeline") : badgeStyle.title
+    title: "RankSight · " + modeTitle
     color: Theme.bgCanvas
     font.family: Theme.fontBody
     font.pixelSize: Theme.textMd
@@ -94,6 +98,7 @@ ApplicationWindow {
                 width: parent.width
                 height: 2
                 color: window.badgeStyle.dot
+                Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
             }
 
             RowLayout {
@@ -118,7 +123,7 @@ ApplicationWindow {
                             color: window.badgeStyle.dot
                         }
                         Text {
-                            text: window.badgeStyle.text
+                            text: s.offline ? window.modeTitle.toUpperCase() : window.badgeStyle.text
                             color: window.badgeStyle.ink
                             font.family: Theme.fontMono
                             font.pixelSize: Theme.textXs
@@ -143,7 +148,10 @@ ApplicationWindow {
                 ConsoleButton {
                     objectName: "themeToggle"
                     iconKind: Theme.dark ? "sun" : "moon"
-                    text: Theme.dark ? "Light" : "Dark"
+                    implicitWidth: 30
+                    leftPadding: 0
+                    rightPadding: 0
+                    Accessible.name: tooltipText
                     variant: "ghost"
                     implicitHeight: 30
                     tooltipText: Theme.dark ? "Switch to the light theme" : "Switch to the dark theme"
@@ -153,16 +161,16 @@ ApplicationWindow {
                 SegmentedBar {
                     visible: modes.playbackStage
                     selectedKey: modes.kind
-                    enabled: modes.canAct
-                    disabledKey: modes.debug ? "replay" : ""
-                    segments: [
-                        { key: "live", label: s.offline ? "Timeline" : "Live" },
-                        { key: "replay", label: s.offline ? "History" : "Replay" }
-                    ]
+                    objectName: "workflowModes"
+                    enabled: modes.canAct && !modes.debug
+                    disabledKey: !s.ready || s.pendingPlay || !(modes.live || modes.replay) ? "what_if" : ""
+                    segments: s.offline ? [{ key: "live", label: "Timeline" }, { key: "replay", label: "History" }]
+                                        : [{ key: "live", label: "Live" }, { key: "replay", label: "Replay" },
+                                           { key: "what_if", label: "What-if" }]
                     onActivated: key => {
                         if (key === modes.kind) return
                         if (key === "live") flow.action("cancel")
-                        else flow.open("replay")
+                        else flow.open(key)
                     }
                 }
 
@@ -175,6 +183,7 @@ ApplicationWindow {
                     onClicked: registrationFile.open()
                 }
                 ConsoleButton {
+                    iconKind: "undo"
                     text: "Undo"
                     variant: "subtle"
                     visible: !modes.playbackStage
@@ -182,7 +191,7 @@ ApplicationWindow {
                     onClicked: ui.undo()
                 }
                 Rectangle {
-                    visible: !modes.table
+                    visible: modes.canReset
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 22
                     Layout.leftMargin: 4
@@ -191,6 +200,7 @@ ApplicationWindow {
                 }
                 ConsoleButton {
                     objectName: "resetMatch"
+                    iconKind: "reset"
                     text: "Reset"
                     variant: "dangerSubtle"
                     visible: modes.canReset
@@ -199,11 +209,27 @@ ApplicationWindow {
                 }
                 ConsoleButton {
                     objectName: "saveRegistration"
-                    text: s.locked ? "Saved" : "Save"
-                    shortcut: s.locked ? "" : "S"
-                    visible: modes.registration && !s.registrationFinishing
+                    text: "Save"
+                    shortcut: "S"
+                    visible: modes.registration && !s.locked && !s.registrationFinishing
                     enabled: modes.readyToEdit
                     onClicked: ui.finish()
+                }
+                Rectangle {
+                    objectName: "registrationSaved"
+                    visible: modes.registration && s.locked && !s.registrationFinishing
+                    implicitWidth: savedText.implicitWidth + 18
+                    implicitHeight: 24
+                    radius: height / 2
+                    color: Theme.successSoft
+                    Text {
+                        id: savedText
+                        anchors.centerIn: parent
+                        text: "Saved"
+                        color: Theme.success
+                        font.pixelSize: Theme.textSm
+                        font.weight: Font.DemiBold
+                    }
                 }
                 ConsoleButton {
                     objectName: "cancelRegistrationFinish"
@@ -315,15 +341,14 @@ ApplicationWindow {
                             objectName: "undoTerrain"
                             text: "Undo terrain"
                             implicitHeight: 32
-                            variant: "dangerSubtle"
+                            variant: "subtle"
+                            iconKind: "undo"
                             enabled: modes.canUndoTerrain
                             tooltipText: s.terrainCount > 0
                                          ? "Remove the most recently saved terrain polygon"
                                          : "No saved terrain polygons to remove"
                             onClicked: terrainDialogs.openUndoConfirm()
                         }
-
-                        Rectangle { width: 1; height: 22; color: Theme.borderSoft }
 
                         OverlayToggles {
                             uiState: s
@@ -333,6 +358,13 @@ ApplicationWindow {
 
                     Text {
                         visible: window.width >= 1040
+                        Layout.maximumWidth: window.width >= 1240 ? window.width - 1090 : 300
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        HoverHandler { id: guideHover }
+                        ToolTip.visible: guideHover.hovered && truncated
+                        ToolTip.text: text
                         color: modes.replacing
                                ? Theme.warning : Theme.inkMuted
                         font.pixelSize: Theme.textXs
@@ -408,7 +440,6 @@ ApplicationWindow {
                                 implicitHeight: 32
                                 radius: Theme.radiusSm
                                 color: Theme.modeTerrainSoft
-                                border.color: Theme.modeTerrainBorder
                                 Text {
                                     id: regTerCntTxt
                                     anchors.centerIn: parent
@@ -439,7 +470,8 @@ ApplicationWindow {
                             ConsoleButton {
                                 text: s.terrainCount > 0 ? ("Undo terrain (" + s.terrainCount + ")") : "Undo terrain"
                                 implicitHeight: 32
-                                variant: "dangerSubtle"
+                                variant: "subtle"
+                                iconKind: "undo"
                                 enabled: modes.canUndoTerrain
                                 tooltipText: s.terrainCount > 0
                                              ? "Remove the most recently saved terrain polygon"
@@ -487,7 +519,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 10
+                spacing: modes.registration ? window.sideGap : 10
 
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -501,7 +533,7 @@ ApplicationWindow {
                         Layout.fillHeight: true
                         color: Theme.bgStage
                         radius: Theme.radiusLg
-                        border.width: 1
+                        border.width: modes.whatIf ? 0 : 1
                         border.color: (modes.terrain || (modes.playbackStage && !modes.live)) ? window.badgeStyle.border : Theme.border
                         clip: true
 
@@ -510,12 +542,23 @@ ApplicationWindow {
                         readonly property real innerH: Math.max(1, height - 2)
                         readonly property real natW: Math.min(innerW, innerH * imgAspect)
                         readonly property real natX: (width - natW) / 2
-                        readonly property real sideReserve: window.liveSideOpen ? (window.liveSideWidth + 16) : 0
+                        readonly property real sideReserve: window.liveSideOpen ? (window.liveSideWidth + window.sideGap) : 0
                         readonly property real availW: Math.max(120, innerW - sideReserve)
-                        readonly property real fitW: Math.min(availW, innerH * imgAspect)
-                        readonly property real fitH: fitW / imgAspect
+                        // Keep one stage rectangle. PreserveAspectFit owns Live letterboxing;
+                        // surface still follows the painted image for pointer coordinates.
+                        readonly property real fitW: window.liveSideOpen ? Math.floor(availW) : Math.min(availW, innerH * imgAspect)
+                        readonly property real fitH: window.liveSideOpen ? Math.floor(innerH) : fitW / imgAspect
+                        function syncSandboxSize() {
+                            if (modes.whatIf && fitW > 0 && fitH > 0) ui.setViewportSize(fitW, fitH)
+                        }
+                        onFitWChanged: if (modes.whatIf) Qt.callLater(syncSandboxSize)
+                        onFitHChanged: if (modes.whatIf) Qt.callLater(syncSandboxSize)
+                        Connections {
+                            target: modes
+                            function onWhatIfChanged() { Qt.callLater(stageBox.syncSandboxSize) }
+                        }
                         readonly property real boardX: window.liveSideOpen
-                            ? Math.max(1, Math.min(natX, 1 + availW - fitW))
+                            ? (modes.whatIf ? 1 : Math.max(1, Math.min(natX, 1 + availW - natW) - (fitW - natW) / 2))
                             : (width - fitW) / 2
                         readonly property real boardY: (height - fitH) / 2
 
@@ -565,9 +608,13 @@ ApplicationWindow {
                             readonly property real scaleX: width / ui.video.imageWidth
                             readonly property real scaleY: height / ui.video.imageHeight
                             function imageRevision() { return Number(board.source.toString().split("/").pop()) }
-                            onWidthChanged: if (width > 0 && height > 0) ui.setViewportSize(width, height)
-                            onHeightChanged: if (width > 0 && height > 0) ui.setViewportSize(width, height)
-                            Component.onCompleted: if (width > 0 && height > 0) ui.setViewportSize(width, height)
+                            // Let all mode and image bindings settle before publishing a viewport.
+                            function syncLiveSize() {
+                                if (!modes.whatIf && width > 0 && height > 0) ui.setViewportSize(width, height)
+                            }
+                            onWidthChanged: Qt.callLater(syncLiveSize)
+                            onHeightChanged: Qt.callLater(syncLiveSize)
+                            Component.onCompleted: Qt.callLater(syncLiveSize)
 
                             HoverHandler {
                                 id: moveHover
@@ -591,7 +638,16 @@ ApplicationWindow {
                             MouseArea {
                                 id: boardPointer
                                 // Keep the stationary pointer available across waiting ticks.
-                                hoverEnabled: ui.console.tool === "move"
+                                hoverEnabled: modes.whatIf || ui.console.tool === "move"
+                                property bool sandboxPress: false
+                                function sandboxEvent(phase, mouse) {
+                                    ui.sandboxPointer(phase, mouse.x / surface.scaleX, mouse.y / surface.scaleY,
+                                                      Boolean(mouse.modifiers & Qt.ShiftModifier))
+                                }
+                                onPositionChanged: mouse => {
+                                    if (modes.whatIf) sandboxEvent("move", mouse)
+                                }
+                                onExited: if (modes.whatIf && !pressed) ui.clearMoveHover()
                                 objectName: "boardPointer"
                                 property bool rectGesture: false
                                 property bool rectForRecovery: false
@@ -605,11 +661,22 @@ ApplicationWindow {
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 enabled: board.status === Image.Ready && !modes.debug
                                          && (modes.playbackStage || !s.locked || modes.table)
-                                cursorShape: (modes.playbackStage && modes.recovery) ? Qt.CrossCursor
+                                cursorShape: modes.whatIf ? (ui.console.dragging ? Qt.ClosedHandCursor
+                                             : ui.console.cursor === "rotate" ? Qt.CrossCursor
+                                             : ui.console.cursor === "translate" ? Qt.OpenHandCursor
+                                             : ui.console.cursor === "move" || ui.console.cursor === "inspect"
+                                               ? Qt.PointingHandCursor : Qt.ArrowCursor)
+                                             : (modes.playbackStage && modes.recovery) ? Qt.CrossCursor
                                              : modes.playbackStage ? Qt.PointingHandCursor
                                              : (modes.table || modes.terrain || modes.drawing !== "Assign") ? Qt.CrossCursor : Qt.PointingHandCursor
                                 onPressed: mouse => {
                                     surface.forceActiveFocus()
+                                    sandboxPress = modes.whatIf
+                                    if (sandboxPress) {
+                                        skipNextClick = true
+                                        if (mouse.button === Qt.LeftButton) sandboxEvent("press", mouse)
+                                        return
+                                    }
                                     const regRect = modes.editingUnits && modes.drawing === "Rectangle"
                                     rectForRecovery = modes.recoveryRect
                                     rectGesture = (regRect || rectForRecovery) && mouse.button === Qt.LeftButton
@@ -619,6 +686,13 @@ ApplicationWindow {
                                     startRevision = surface.imageRevision()
                                 }
                                 onReleased: mouse => {
+                                    if (sandboxPress) {
+                                        sandboxPress = false
+                                        if (!modes.whatIf) return
+                                        if (mouse.button === Qt.LeftButton) sandboxEvent("release", mouse)
+                                        else ui.escapeLive()
+                                        return
+                                    }
                                     if (rectGesture && mouse.button === Qt.LeftButton) {
                                         const forRec = rectForRecovery
                                         rectGesture = false
@@ -636,12 +710,14 @@ ApplicationWindow {
                                     }
                                 }
                                 onCanceled: {
+                                    if (sandboxPress) ui.sandboxPointer("cancel", 0, 0, false)
+                                    sandboxPress = false
                                     rectGesture = false
                                     rectForRecovery = false
                                     skipNextClick = false
                                 }
                                 onClicked: mouse => {
-                                    if (skipNextClick && mouse.button === Qt.LeftButton) {
+                                    if (modes.whatIf || skipNextClick) {
                                         skipNextClick = false
                                         return
                                     }
@@ -720,13 +796,15 @@ ApplicationWindow {
                             BoardBadges {
                                 id: boardBadges
                                 objectName: "boardBadges"
+                                hud: unitHud
+                                readoutBounds: distanceReadout.bounds
                                 anchors.fill: parent
                                 z: 1
                                 visible: Boolean(s.labels) && !modes.table && (modes.liveLayers || modes.replay)
                                 badges: ui.badges
                                 hoverObjectId: s.editable ? (s.hoverObjectId || -1) : -1
-                                selectedUnitId: modes.live ? (ui.console.unitId || "") : ""
-                                targetUnitId: modes.live ? (ui.console.targetId || "") : ""
+                                selectedUnitId: (modes.live || modes.whatIf) ? (ui.console.unitId || "") : ""
+                                targetUnitId: (modes.live || modes.whatIf) ? (ui.console.targetId || "") : ""
                                 selectedTerrainId: modes.registration ? (flow.state.selectedTerrainId || "") : ""
                             }
                         }
@@ -747,29 +825,48 @@ ApplicationWindow {
                         }
 
                         UnitHud {
+                            id: unitHud
                             offline: s.offline
+                            whatIf: modes.whatIf
+                            facingBottom: liveConsole.visible ? liveConsole.y - 4 : height
                             canRecover: s.canRecover
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
                             anchors.right: parent.right
                             anchors.rightMargin: stageBox.sideReserve
-                            visible: modes.live && ui.console.selected
+                            visible: (modes.live || modes.whatIf) && ui.console.selected && !ui.console.dragging
                             viewData: ui.console
                             z: 2
                             imageRect: Qt.rect(surface.x, surface.y, surface.width, surface.height)
                         }
 
                         DistanceLabel {
+                            id: distanceReadout
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
                             anchors.right: parent.right
                             anchors.rightMargin: stageBox.sideReserve
-                            visible: modes.live && ui.console.query.showDistance
+                            bottomLimit: liveConsole.visible ? liveConsole.y - 6 : height - 6
+                            visible: (modes.live || modes.whatIf) && ui.console.query.showDistance
                             query: ui.console.query
                             z: 3
                             imageRect: Qt.rect(surface.x, surface.y, surface.width, surface.height)
+                        }
+
+                        LiveConsole {
+                            id: liveConsole
+                            UiFade { target: liveConsole }
+                            visible: window.liveConsoleNeeded
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: stageBox.sideReserve + 12
+                            anchors.bottomMargin: 10
+                            z: 6
+                            viewData: ui.console
                         }
 
                         // Subtle shadow under docked Live right panel
@@ -789,6 +886,8 @@ ApplicationWindow {
 
                         UnitInfoPanel {
                             id: unitInfoPanel
+                            UiFade { target: unitInfoPanel }
+                            objectName: "unitInfoPanel"
                             visible: window.liveProfileOpen
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
@@ -798,8 +897,157 @@ ApplicationWindow {
                             z: 5
                         }
 
+                        Rectangle {
+                            id: virtualPanel
+                            UiFade { target: virtualPanel }
+                            objectName: "sandboxUnits"
+                            visible: modes.whatIf
+                            anchors { top: parent.top; bottom: parent.bottom; right: parent.right; margins: 8 }
+                            width: window.liveSideWidth
+                            z: 5
+                            color: Theme.bgSurface
+                            border.color: Theme.modeWhatIfBorder
+                            radius: Theme.radiusLg
+                            readonly property var rows: s.sandbox?.rows || ({A: [], B: [], removed: []})
+                            property bool expanded: false
+                            onVisibleChanged: expanded = false
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 6
+                                Text {
+                                    text: "Virtual units"
+                                    font.weight: Font.DemiBold
+                                    color: Theme.ink
+                                }
+                                Flickable {
+                                    id: unitScroll
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    clip: true
+                                    contentHeight: unitList.implicitHeight
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: ScrollBar {}
+                                    Column {
+                                        id: unitList
+                                        width: unitScroll.width - 4
+                                        spacing: 8
+                                        Row {
+                                            width: parent.width
+                                            spacing: 6
+                                            Repeater {
+                                                model: ["A", "B"]
+                                                Column {
+                                                    id: army
+                                                    required property string modelData
+                                                    readonly property color tone: modelData === "A" ? Theme.sideA : Theme.sideB
+                                                    width: (unitList.width - 6) / 2
+                                                    spacing: 4
+                                                    Text {
+                                                        text: "Side " + army.modelData
+                                                        font.pixelSize: Theme.textSm
+                                                        font.weight: Font.DemiBold
+                                                        color: army.tone
+                                                    }
+                                                    Repeater {
+                                                        model: virtualPanel.rows[army.modelData]
+                                                        Rectangle {
+                                                            id: virtualUnit
+                                                            HoverHandler { id: virtualHover; blocking: false }
+                                                            required property var modelData
+                                                            width: army.width
+                                                            height: 56
+                                                            radius: Theme.radiusSm
+                                                            color: ui.console.unitId === modelData.uid ? Theme.modeWhatIfSoft : Theme.bgSubtle
+                                                            border.color: ui.console.unitId === modelData.uid ? Theme.modeWhatIf : Theme.border
+                                                            Column {
+                                                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 5 }
+                                                                Text {
+                                                                    width: parent.width
+                                                                    text: virtualUnit.modelData.uid + " · " + virtualUnit.modelData.name
+                                                                    elide: Text.ElideRight
+                                                                    font.pixelSize: Theme.textSm
+                                                                    font.weight: Font.DemiBold
+                                                                    color: virtualUnit.modelData.positioned ? army.tone : Theme.inkMuted
+                                                                }
+                                                                Text {
+                                                                    width: parent.width - 50
+                                                                    height: 25
+                                                                    verticalAlignment: Text.AlignVCenter
+                                                                    text: !virtualUnit.modelData.positioned ? "No pose" : virtualUnit.modelData.moved ? "Moved" : ""
+                                                                    color: virtualUnit.modelData.moved ? Theme.modeWhatIf : Theme.inkMuted
+                                                                    font.pixelSize: Theme.textXs
+                                                                }
+                                                            }
+                                                            MouseArea {
+                                                                anchors.fill: parent
+                                                                cursorShape: Qt.PointingHandCursor
+                                                                enabled: virtualUnit.modelData.positioned
+                                                                onClicked: ui.inspectUnit(virtualUnit.modelData.uid)
+                                                            }
+                                                            Button {
+                                                                id: removeVirtual
+                                                                objectName: "sandboxRemove_" + virtualUnit.modelData.uid
+                                                                anchors { right: parent.right; bottom: parent.bottom; margins: 4 }
+                                                                width: 26
+                                                                height: 26
+                                                                focusPolicy: Qt.TabFocus
+                                                                readonly property string sandboxRemoveId: virtualUnit.modelData.uid
+                                                                activeFocusOnTab: true
+                                                                opacity: virtualHover.hovered || ui.console.unitId === sandboxRemoveId || activeFocus ? 1 : 0
+                                                                onActiveFocusChanged: {
+                                                                    if (!activeFocus) return
+                                                                    const top = virtualUnit.mapToItem(unitList, 0, 0).y
+                                                                    unitScroll.contentY = Math.max(top + virtualUnit.height - unitScroll.height,
+                                                                                                  Math.min(top, unitScroll.contentY))
+                                                                }
+                                                                Accessible.name: "Remove " + virtualUnit.modelData.uid
+                                                                ToolTip.visible: hovered
+                                                                ToolTip.text: Accessible.name
+                                                                background: Rectangle {
+                                                                    color: removeVirtual.hovered ? Theme.dangerSoft : Theme.bgSurface
+                                                                    radius: Theme.radiusSm
+                                                                    border.width: removeVirtual.visualFocus ? 2 : 1
+                                                                    border.color: removeVirtual.visualFocus ? Theme.selection : Theme.border
+                                                                    ConsoleIcon {
+                                                                        anchors.centerIn: parent
+                                                                        kind: "remove"
+                                                                        ink: removeVirtual.hovered ? Theme.dangerText : Theme.inkSecondary
+                                                                    }
+                                                                }
+                                                                contentItem: Item {}
+                                                                onClicked: ui.sandboxEdit("remove", virtualUnit.modelData.uid)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ConsoleButton {
+                                            visible: virtualPanel.rows.removed.length > 0
+                                            text: (virtualPanel.expanded ? "▾ " : "▸ ") + "Removed (" + virtualPanel.rows.removed.length + ")"
+                                            variant: "subtle"
+                                            onClicked: virtualPanel.expanded = !virtualPanel.expanded
+                                        }
+                                        Repeater {
+                                            model: virtualPanel.expanded ? virtualPanel.rows.removed : []
+                                            Text {
+                                                required property var modelData
+                                                width: unitList.width
+                                                text: modelData.uid + " · " + modelData.name
+                                                font.pixelSize: Theme.textSm
+                                                color: Theme.inkMuted
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         UncertaintyPanel {
                             id: liveUnitsPanel
+                            UiFade { target: liveUnitsPanel }
                             visible: window.liveUnitsOpen
                             enabled: visible && !s.pendingPlay
                             anchors.top: parent.top
@@ -839,13 +1087,12 @@ ApplicationWindow {
                                     implicitWidth: stepChip.implicitWidth + 14
                                     implicitHeight: 22
                                     radius: height / 2
-                                    color: Theme.accentSoft
-                                    border.color: Theme.accentBorder
+                                    color: Theme.bgElevated
                                     Text {
                                         id: stepChip
                                         anchors.centerIn: parent
                                         text: s.tableMode === "dimensions" ? "STEP 2 / 2" : "STEP 1 / 2"
-                                        color: Theme.selection
+                                        color: Theme.inkSecondary
                                         font.family: Theme.fontMono
                                         font.pixelSize: Theme.textXs
                                         font.weight: Font.DemiBold
@@ -945,8 +1192,11 @@ ApplicationWindow {
                 }
 
                 CatalogPanel {
+                    id: catalogPanel
+                    objectName: "catalogPanel"
+                    UiFade { target: catalogPanel }
                     visible: modes.registration && !modes.terrain && !Boolean(flow.state.terrainInfoOpen)
-                    Layout.preferredWidth: 300
+                    Layout.preferredWidth: window.liveSideWidth
                     Layout.fillHeight: true
                     state: s
                     dragLayer: Overlay.overlay
@@ -955,25 +1205,21 @@ ApplicationWindow {
 
                 TerrainPanel {
                     id: terrainPanel
+                    UiFade { target: terrainPanel }
                     objectName: "terrainPanel"
                     visible: modes.registration && (modes.terrain || Boolean(flow.state.terrainInfoOpen))
                     drawMode: modes.terrain
-                    Layout.preferredWidth: 300
+                    Layout.preferredWidth: window.liveSideWidth
                     Layout.fillHeight: true
                 }
 
                 RecoveryPanel {
+                    id: recoveryPanel
+                    UiFade { target: recoveryPanel }
                     visible: modes.playbackStage && modes.recovery
-                    Layout.preferredWidth: 270
+                    Layout.preferredWidth: window.liveSideWidth
                     Layout.fillHeight: true
                 }
-            }
-
-            LiveConsole {
-                id: liveConsole
-                visible: window.liveConsoleNeeded
-                Layout.fillWidth: true
-                viewData: ui.console
             }
         }
 
@@ -1007,11 +1253,11 @@ ApplicationWindow {
 
                     Rectangle {
                         width: 7; height: 7; radius: 4
-                        color: s.ready ? Theme.success : s.loading ? Theme.selection : Theme.modeRecovery
+                        color: s.ready ? Theme.success : s.loading ? Theme.inkSecondary : Theme.dangerText
                     }
                     Text {
                         text: s.modelLabel
-                        color: s.ready ? Theme.success : s.loading ? Theme.selection : Theme.modeRecovery
+                        color: s.ready ? Theme.success : s.loading ? Theme.inkSecondary : Theme.dangerText
                         font.pixelSize: Theme.textSm
                         font.weight: Font.DemiBold
                     }
@@ -1021,15 +1267,17 @@ ApplicationWindow {
                         value: Math.max(0, s.progress)
                         Layout.preferredWidth: 120
                     }
+                    readonly property bool showStatusNote: (ui.telemetry.note || "").length > 0
+                        && (!s.offline || ui.telemetry.noticeError || ui.telemetry.note !== ui.telemetry.offlineObservation)
                     Text {
-                        visible: (ui.telemetry.note || "").length > 0
+                        visible: statusRow.showStatusNote
                         text: "·"
                         color: Theme.inkMuted
                         font.pixelSize: Theme.textXs
                     }
                     Text {
                         objectName: "statusNote"
-                        visible: (ui.telemetry.note || "").length > 0
+                        visible: statusRow.showStatusNote
                         text: ui.telemetry.note
                         color: ui.telemetry.noticeError ? Theme.warning : Theme.inkSecondary
                         font.pixelSize: Theme.textXs
@@ -1041,7 +1289,7 @@ ApplicationWindow {
                         MouseArea { id: noteHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                     }
                     Item {
-                        visible: (ui.telemetry.note || "").length === 0
+                        visible: !statusRow.showStatusNote
                         Layout.fillWidth: true
                     }
                     RowLayout {
@@ -1071,7 +1319,14 @@ ApplicationWindow {
                         }
                     }
                     Text {
-                        text: "Src " + ui.telemetry.sourceTime + "s · Mask " + ui.telemetry.observationTime + "s · Geom " + ui.telemetry.geometryTime + "s"
+                        objectName: "sourceClock"
+                        text: "Src " + ui.telemetry.sourceTime + "s"
+                        HoverHandler { id: clockHover }
+                        ToolTip.visible: clockHover.hovered
+                        ToolTip.delay: 350
+                        ToolTip.text: (s.offline && (ui.telemetry.offlineObservation || "").length > 0)
+                            ? ui.telemetry.offlineObservation
+                            : (text + " · Mask " + ui.telemetry.observationTime + "s · Geom " + ui.telemetry.geometryTime + "s")
                         color: Theme.inkMuted
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.textXs
@@ -1082,7 +1337,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     visible: ui.telemetry.historyWarning.length > 0
                     text: ui.telemetry.historyWarning
-                    color: Theme.modeRecovery
+                    color: Theme.warning
                     font.pixelSize: Theme.textXs
                     font.weight: Font.DemiBold
                     wrapMode: Text.WordWrap
@@ -1130,6 +1385,7 @@ ApplicationWindow {
                     onClicked: resetDialog.reject()
                 }
                 ConsoleButton {
+                    iconKind: "reset"
                     text: "Reset"
                     variant: "danger"
                     onClicked: resetDialog.accept()
@@ -1159,7 +1415,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "R"
         autoRepeat: false
-        enabled: modes.canReset && modes.keys
+        enabled: modes.canReset && modes.keys && !modes.whatIf
         onActivated: resetDialog.open()
     }
     Shortcut {
@@ -1186,6 +1442,17 @@ ApplicationWindow {
                  && (Boolean(flow.state.terrainInfoOpen) || Boolean(flow.state.selectedTerrainId))
         onActivated: flow.state.terrainInfoOpen ? flow.closeTerrainInfo() : flow.clearTerrainSelection()
     }
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: modes.whatIfKeys && Boolean(s.sandbox?.canUndo)
+        onActivated: ui.sandboxEdit("undo", "")
+    }
+    Shortcut {
+        sequences: ["Delete", "Backspace"]
+        enabled: modes.whatIfKeys && modes.removeId.length > 0
+        autoRepeat: false
+        onActivated: ui.sandboxEdit("remove", modes.removeId)
+    }
     Shortcut { sequence: "D"; enabled: modes.queryKeys; onActivated: ui.liveTool("distance") }
     Shortcut { sequence: "L"; enabled: !s.offline && modes.queryKeys; onActivated: ui.liveTool("los") }
     Shortcut { sequence: "V"; enabled: !s.offline && modes.queryKeys; onActivated: ui.liveTool("move") }
@@ -1196,7 +1463,9 @@ ApplicationWindow {
         sequence: "Escape"
         enabled: modes.playbackStage && modes.keys && !liveConsole.detailsOpen
         onActivated: {
-            if (flow.state.profileOpen)
+            if (modes.whatIf)
+                ui.escapeLive()
+            else if (flow.state.profileOpen)
                 flow.closeProfile()
             else if (!liveUnitsPanel.cancelConfirmation())
                 ui.escapeLive()

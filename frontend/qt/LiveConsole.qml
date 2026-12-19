@@ -37,11 +37,18 @@ Rectangle {
     onVisibleChanged: if (!visible) detailsPopup.close()
 
     readonly property string queryStatus: currentDetails.status
-    color: Theme.bgSurface
+    readonly property bool compact: width < 620
+    color: Theme.canvasGlass
     radius: Theme.radiusLg
-    border.color: Theme.border
+    border.color: Theme.canvasGlassBorder
     clip: true
     implicitHeight: bar.implicitHeight
+
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.AllButtons
+        hoverEnabled: true
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -51,22 +58,22 @@ Rectangle {
             id: bar
             Layout.fillWidth: true
             implicitHeight: panel.slim ? 40 : Math.max(40, captionRow.implicitHeight + 14)
-            color: Theme.bgSubtle
+            color: "transparent"
 
             RowLayout {
                 id: captionRow
                 anchors.fill: parent
-                anchors.leftMargin: 14
-                anchors.rightMargin: 12
-                spacing: 10
+                anchors.leftMargin: panel.compact ? 8 : 14
+                anchors.rightMargin: panel.compact ? 8 : 12
+                spacing: panel.compact ? 4 : 10
 
                 Rectangle {
                     width: 8; height: 8; radius: 4
                     color: {
-                        if (panel.viewData.selected && !panel.viewData.canQuery) return Theme.warning
-                        if (panel.viewData.tool !== "select") return Theme.selection
+                        if (panel.viewData.selected && !panel.viewData.canQuery) return Theme.canvasWarning
+                        if (panel.viewData.tool !== "select") return Theme.canvasGlassInkSecondary
                         if (panel.viewData.selected) return Theme.modeLiveDot
-                        return Theme.borderStrong
+                        return Theme.canvasGlassBorder
                     }
                 }
 
@@ -79,7 +86,7 @@ Rectangle {
                                ? " · " + panel.viewData.queryBlock : "")
                     color: (panel.viewData.selected && !panel.viewData.canQuery)
                            || (panel.viewData.tool === "los" && panel.queryStatus !== "ok" && panel.queryStatus !== "waiting")
-                           ? Theme.warning : Theme.inkSecondary
+                           ? Theme.canvasWarning : Theme.canvasGlassInkSecondary
                     font.family: Theme.fontBody
                     font.pixelSize: Theme.textSm
                     textFormat: Text.PlainText
@@ -103,22 +110,33 @@ Rectangle {
                             textFormat: Text.PlainText
                             font.family: Theme.fontBody
                             font.pixelSize: Theme.textSm
-                            color: Theme.ink
+                            color: Theme.canvasGlassInk
                             maximumLineCount: 4
                             elide: Text.ElideRight
                         }
                         background: Rectangle {
-                            color: Theme.bgElevated
-                            border.color: Theme.borderStrong
+                            color: Theme.canvasGlassSubtle
+                            border.color: Theme.canvasGlassBorder
                             radius: Theme.radiusSm
                         }
                     }
                 }
 
+                ConsoleButton {
+                    canvasStyle: true
+                    objectName: "sandboxFacing"
+                    text: "Facing"
+                    tooltipText: "Choose a different front edge"
+                    visible: panel.move && Boolean(panel.viewData.canChangeFacing)
+                    implicitHeight: 28
+                    variant: "subtle"
+                    onClicked: ui.chooseSandboxFacing()
+                }
                 ConsoleComboBox {
+                    canvasStyle: true
                     objectName: "moveOrderCombo"
                     visible: panel.move
-                    Layout.preferredWidth: 150
+                    Layout.preferredWidth: panel.compact ? 126 : 150
                     implicitHeight: 28
                     openUpward: true
                     model: ui.moveOrders.map(o => o.label)
@@ -126,6 +144,7 @@ Rectangle {
                     onActivated: index => ui.moveOrder(ui.moveOrders[index].id)
                 }
                 ConsoleButton {
+                    canvasStyle: true
                     id: detailsButton
                     objectName: "losDetailsButton"
                     text: "Details"
@@ -136,6 +155,7 @@ Rectangle {
                     onClicked: panel.detailsOpen ? detailsPopup.close() : detailsPopup.open()
                 }
                 ConsoleButton {
+                    canvasStyle: true
                     objectName: panel.move ? "doneMove" : panel.viewData.tool === "los" ? "doneLos" : "doneDistance"
                     text: "Done"
                     implicitHeight: 28
@@ -146,8 +166,10 @@ Rectangle {
                     }
                 }
                 ConsoleButton {
+                    canvasStyle: true
                     objectName: "clearSelection"
-                    text: "Clear selection"
+                    text: panel.compact ? "Clear" : "Clear selection"
+                    Accessible.name: "Clear selection"
                     variant: "subtle"
                     implicitHeight: 28
                     visible: panel.viewData.selected
@@ -187,7 +209,7 @@ Rectangle {
         onAboutToShow: refresh(panel.currentDetails)
         onClosed: snapshot = null
         parent: detailsButton
-        x: detailsButton.width - width
+        x: Math.max(-detailsButton.x, detailsButton.width - width)
         y: -height - 10
         width: Math.min(480, panel.width - 24)
         height: Math.min(280, panel.Window.height * 0.45, 66 + explanation.implicitHeight)
@@ -200,8 +222,8 @@ Rectangle {
             explanation.forceActiveFocus()
         }
         background: Rectangle {
-            color: Theme.bgSurface
-            border.color: Theme.borderStrong
+            color: Theme.canvasGlass
+            border.color: Theme.canvasGlassBorder
             radius: Theme.radiusMd
         }
         contentItem: ColumnLayout {
@@ -218,15 +240,16 @@ Rectangle {
                     font.family: Theme.fontDisplay
                     font.pixelSize: Theme.textLg
                     font.weight: Font.DemiBold
-                    color: Theme.ink
+                    color: Theme.canvasGlassInk
                 }
                 Text {
                     text: detailsPopup.snapshot ? "Observed " + detailsPopup.snapshot.observed : ""
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.textXs
-                    color: Theme.inkSecondary
+                    color: Theme.canvasGlassInkSecondary
                 }
                 ConsoleButton {
+                    canvasStyle: true
                     iconKind: "close"
                     variant: "ghost"
                     implicitHeight: 24
@@ -238,7 +261,7 @@ Rectangle {
                     onClicked: detailsPopup.close()
                 }
             }
-            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.canvasGlassDivider }
             ScrollView {
                 id: detailScroll
                 objectName: "liveQueryScroll"
@@ -257,7 +280,7 @@ Rectangle {
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.Wrap
-                    color: Theme.inkSecondary
+                    color: Theme.canvasGlassInkSecondary
                     font.family: Theme.fontBody
                     font.pixelSize: Theme.textMd
                     padding: 0

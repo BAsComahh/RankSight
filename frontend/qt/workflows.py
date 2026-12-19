@@ -124,6 +124,8 @@ class Workflows(QObject):
                 pending.append(self.formChanged)
 
     def kind(self, state):
+        if not self.offline and state.mode == "what_if":
+            return "what_if"
         return "recovery" if state.recovery["active"] else "replay" if self.match.replay.active else self.mode
 
     def _load_profile(self, state, uid, pending=None):
@@ -222,7 +224,7 @@ class Workflows(QObject):
             note = replay.error
         elif kind == "debug":
             note = self._debug_note
-        elif kind != "live":
+        elif kind not in ("live", "what_if"):
             note = self.host.display_note(state)
         if kind == "replay" and replay.steps:
             note = f"Step {replay.selected}: {replay_info['stepLabel']} | " + (note or "")
@@ -286,7 +288,7 @@ class Workflows(QObject):
     @Slot(str, str)
     def open(self, tool, unit_id=""):
         if self.host.closed or tool not in (
-                "terrain", "recover", "correct", "debug", "profile", "recalibrate", "replay"):
+                "terrain", "recover", "correct", "debug", "profile", "recalibrate", "replay", "what_if"):
             return
         if unit_id and tool != "recover":
             return
@@ -309,6 +311,17 @@ class Workflows(QObject):
             self.refresh()
             return
         if state.stage != "playback" or state.recovery["committing"]:
+            return
+        if tool == "what_if":
+            # Capture the displayed Replay scene before any workflow cleanup.
+            receipt = self.match.what_if.open()
+            if receipt.status != "rejected":
+                self.live.done()
+            self.refresh(receipt)
+            return
+        if state.mode == "what_if":
+            if tool == "replay":
+                self.refresh(self.match.replay.open())
             return
         if tool in ("recover", "correct") and (not state.tracker_initialized or state.model_failed):
             return
@@ -604,6 +617,10 @@ class Workflows(QObject):
                 return
             if action not in ("refresh", "previous", "next"):
                 return
+        elif self.match.what_if.active:
+            if action == "cancel":
+                self.refresh(self.match.what_if.clear())
+            return
         if self.mode == "debug":
             if action == "saveDebug":
                 receipt = self.match.save_debug()

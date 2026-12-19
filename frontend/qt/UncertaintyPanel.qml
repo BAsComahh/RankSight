@@ -41,6 +41,7 @@ Rectangle {
 
     component Card: Rectangle {
         id: card
+        HoverHandler { id: rowHover; blocking: false }
         required property var row
         readonly property bool removed: row.severity === "removed"
         readonly property bool danger: row.severity === "danger"
@@ -109,7 +110,7 @@ Rectangle {
                             elide: Text.ElideRight
                             color: card.removed ? Theme.inkMuted : card.selected ? Theme.selection : Theme.ink
                             font.family: Theme.fontMono
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.textXs
                             font.weight: Font.DemiBold
                         }
                         Text {
@@ -122,7 +123,7 @@ Rectangle {
                             elide: Text.ElideRight
                             color: Theme.inkSecondary
                             font.family: Theme.fontBody
-                            font.pixelSize: 10
+                            font.pixelSize: Theme.textXs
                         }
                     }
                     HoverHandler { enabled: inspect.enabled; cursorShape: Qt.PointingHandCursor }
@@ -135,7 +136,7 @@ Rectangle {
                 AbstractButton {
                     id: removeButton
                     objectName: "remove_" + card.row.unitId
-                    visible: !card.removed && !card.confirming
+                    visible: !card.removed && !card.confirming && (rowHover.hovered || inspect.activeFocus || activeFocus || recover.activeFocus)
                     text: "×"
                     implicitWidth: 24
                     implicitHeight: 24
@@ -151,7 +152,7 @@ Rectangle {
                     background: Rectangle {
                         radius: Theme.radiusSm
                         color: removeButton.down ? Theme.danger : removeButton.highlighted ? Theme.dangerSoft : "transparent"
-                        border.color: removeButton.highlighted ? Theme.modeRecovery : "transparent"
+                        border.color: removeButton.highlighted ? Theme.dangerText : "transparent"
                     }
                     contentItem: Text {
                         text: removeButton.text
@@ -159,8 +160,7 @@ Rectangle {
                         font.pixelSize: 18
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
-                        color: removeButton.down ? "white" : removeButton.highlighted ? Theme.modeRecovery : Theme.inkSecondary
-                        opacity: removeButton.highlighted ? 1 : 0.78
+                        color: removeButton.down ? Theme.dangerInk : removeButton.highlighted ? Theme.dangerText : Theme.inkSecondary
                     }
                     onClicked: {
                         panel.confirmingGeneration = panel.generation
@@ -186,12 +186,13 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: !card.removed && card.row.statusText !== "Tracking"
                 text: card.row.statusText
-                font.pixelSize: 10
+                font.pixelSize: Theme.textXs
                 wrapMode: Text.Wrap
-                color: card.danger ? Theme.modeRecovery : card.warning ? Theme.warning : Theme.inkSecondary
+                color: card.danger ? Theme.dangerText : card.warning ? Theme.warning : Theme.inkSecondary
             }
 
             ConsoleButton {
+                id: recover
                 objectName: "recover_" + card.row.unitId
                 Layout.fillWidth: true
                 visible: card.row.canRecover && !card.confirming
@@ -264,7 +265,6 @@ Rectangle {
                 implicitHeight: 22
                 radius: height / 2
                 color: Theme.bgTrack
-                border.color: Theme.borderSoft
                 Text {
                     id: countBadge
                     anchors.centerIn: parent

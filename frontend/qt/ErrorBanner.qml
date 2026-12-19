@@ -19,7 +19,7 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 6
         text: banner.message
-        color: Theme.modeRecovery
+        color: Theme.dangerText
         wrapMode: Text.WordWrap
         font.pixelSize: banner.fontSize
     }
