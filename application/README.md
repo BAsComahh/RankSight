@@ -8,7 +8,7 @@
 
 正常传播的 CPU 托盘拟合由 `tray_worker.py` 独立处理，最多一在算帧批次＋一最新待算批次。模型操作走串行队列，Live 托盘批次完成后由会话直接接纳。`current.prediction_metadata` 是 mask 时间；`current.prediction.geometry_metadata` 和 `current.geometry_frame` 是托盘的原始观测时间及图像。查询与历史使用几何时间，`geometry_revision` 独立于 mask 的显示 revision。迟到结果不倒退 mask，也不跨真实缺失、恢复、标定、尺寸、身份和重置边界接纳。注册与重标定／恢复提交仍作为完整事务处理。
 
-`MatchSession.commands` 在每次命令入口根据现有注册锁、延后保存、追踪初始化、工具及提交状态推导权限。直接调用控制器和 Qt 遵循同一顺序。切换工具前先退出 Debug，或取消 B08、取消恢复草稿、清除 Replay。已派发的恢复即使取消仍须等写回结束。到达片尾仍可使用最后观测。Replay 成功提交历史读取后才激活。独立离线查看器自行提供读取和查询上下文。
+`MatchSession.commands` 在每次命令入口根据现有注册锁、延后保存、追踪初始化、工具及提交状态推导权限。直接调用控制器和 Qt 遵循同一顺序。切换工具前先退出 Debug，或取消 B08、取消恢复草稿。由 Replay 进入推演时先捕获场景。已派发的恢复即使取消仍须等写回结束。到达片尾仍可使用最后观测。Replay 成功提交历史读取后才激活。独立离线查看器自行提供读取和查询上下文。
 
 会话维护唯一的 `tray_versions`。Live 批次在入队时保存对象版本与追踪快照。退场、恢复或可见性变化只淘汰涉及对象的旧结果，未变对象继续按原观测时间写历史。失效对象按当前人工状态记录，只有同帧同标定的更新行可以保留。全部过期的批次丢弃，仍有效但没有可用托盘的观测照常记录。临时失可见不清除固定核心的剩余有效期。T16 独立校验冻结证据。注册正面、地形和规则资料编辑刷新查询，保留托盘任务。
 
@@ -45,6 +45,12 @@ finally:
 `present(source_ref)` 只固定实际显示的交互采样帧，不负责驱动追踪。点输入和手绘四角都采用该帧的原图像素坐标，应用用当前帧引用对应的标定在拉正图上生成掩码。过期代次、标定或已无法取得的帧明确拒绝。模型若已越过被点击帧，也不能回退记忆或把点击改解释到最新帧。采样帧／在途请求之外不缓存整段视频。`start_tracker` 交接独立追踪后端后立即释放首帧注册 SAM3 会话；运行期在输出目录启用 `crash_traceback.log`（`faulthandler`），并在当前会话目录持久记录 `runtime_diagnostics.jsonl`（阶段事件、每 30 步传播及首次异常的进程 RAM、物理 GPU 名称与显存、会话帧／锁页内存统计及完整 traceback）。
 
 UI 只导入此层，application 只调用 components；没有 GUI 框架、事件总线、网络服务器或第二份比赛状态。配置在 config.py；现有 CLI 参数和保存格式保持。I14 的剩余验收见 [前端解耦重构计划](../docs/frontend/前端解耦重构计划.md)。
+
+## What-if 独立推演
+
+播放期从 Live 或正在展示的 Replay 步骤调用 `match.what_if.open()`。成功后 `match.snapshot().mode` 为 `"what_if"`，`what_if` 字段提供只读背景、毫米布局、来源、幽灵框、重叠 ID 与查询版本。捕获失败保留原工具。前端继续调用 `match.tick()`。后台 Live 和推演分别发布状态，沙盒不写入正式比赛、模型、参考库或历史。
+
+`set_unit_pose(unit_id, corners_mm)` 接受保留顶点次序的刚体变换。`remove_unit`、`undo`、`reset_sandbox` 修改独立副本。`query(mode, unit_ids, facing_edge=...)` 接受 distance（两单位、无正面）、los 或移动命令（单单位、临时正面），结果由 tick 接纳。落子调用 `commit_move(unit_id, session_id=..., scene_revision=..., query_epoch=..., order=..., facing_edge=..., span_index=..., corners_mm=...)`，必须使用对应结果的精确毫米四角。`clear()` 返回 Live，成功打开 Replay、重置比赛或关闭同样丢弃副本。详见[设计](../docs/frontend/what-if-design.md)。
 
 ## 无模型冒烟检查
 

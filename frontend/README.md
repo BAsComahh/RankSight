@@ -63,6 +63,7 @@ D34 最初选择底部抽屉，当前查询使用 40 px 单行底栏。日常默
 ```text
 frontend/__main__.py                 Qt 兼容启动入口
 frontend/qt/                         Qt Quick 控件、窗口、画面和工作流适配
+frontend/qt/what_if_view.py           推演画布、虚拟单位选择与手势
 frontend/arguments.py                视频命令行参数
 frontend/presentation.py             单位不确定项的展示判断
 frontend/shared/layers.py            查询几何叠加
@@ -77,6 +78,7 @@ application/automatic_recovery.py    单次搜索、预算和审核阶段
 application/geometry.py              同帧查询捕获、合并调度和结果版本
 application/scene_editing.py          资料／地形／初始正面修改及失效
 application/replay.py                历史索引／场景读取及游标
+application/what_if.py               独立布局、刚体编辑、撤回和规则查询
 application/config.py                运行参数、模型门槛和项目根路径
 application/contracts.py             FrameRef、命令回执与冻结快照
 components/video_io/source.py        视频解码、帧号和源时间
@@ -90,7 +92,7 @@ components/boundary_detection/table.py  可复用桌角检测接口
 components/boundary_detection/tray/  已有托盘拟合及批量适配
 ```
 
-每个 Qt 窗口使用一个 `MatchApplication`。应用持有比赛状态、源时钟、几何和历史，Qt 通过命令与快照接入。恢复、B08 和 Replay 期间，核心继续推进源时钟。接口说明见 [application](../application/README.md)，Qt 文件导航见 [Qt 客户端](qt/README.md)。
+每个 Qt 窗口使用一个 `MatchApplication`。应用持有比赛状态、源时钟、几何和历史，Qt 通过命令与快照接入。恢复、B08、Replay 和 What-if 期间，核心继续推进源时钟。接口说明见 [application](../application/README.md)，Qt 文件导航见 [Qt 客户端](qt/README.md)。
 
 本次核对了 Meta 官方跟踪源码、HF 文档和实际安装的 Transformers `5.18.0` 会话接口，继续使用现有提示更新和传播方法。参考：[Meta 跟踪源码](https://github.com/facebookresearch/sam3/blob/main/sam3/model/sam3_tracking_predictor.py)、[HF 视频接口](https://huggingface.co/docs/transformers/model_doc/sam3_tracker_video)。目录拆分、图层开关及托盘结果衔接属于项目集成。
 
@@ -191,6 +193,10 @@ segment = read_event_history(history_path, events[0]["event_id"]) if events else
 
 容差是尚未视频调参的初值。净位移／估计净转角不是实际路径长度，往返也可能形成净变化为零的事件。矩形轴有 180° 歧义，近方形另有 90° 歧义，无法保证识别所有真实转身。容差须为正有限数，旋转容差须小于 45°；采样稀疏或变化小于容差时，事件可能延迟触发或提前判断停稳。
 
+## What-if 假设推演
+
+在 Live 或 Replay 显示步骤时切到 What-if。主画布改用进入时的局面，右侧为虚拟单位名单。拖动托盘、旋转角点或临时移除单位，再测距离、查 LOS 或按 Move 候选落子。所有改动只在当前沙盒生效，切回 Live 显示最新帧，切到 Replay 重新读取正式历史。离线查看器保持只读。操作见 [Qt 控制台](qt/README.md#what-if-操作)。
+
 ## 追踪失败判定与只读名单
 
 完成注册后启用持续无 mask 判定。修改 [config.py](../application/config.py) 的 `TRACKING_DISAPPEARANCE_SECONDS` 可调整缺失阈值，默认 10 秒，须为正的有限数；程序启动时读取，不新增设置控件。首次无有效 mask 的源视频时间保存为 `disappeared_time`，不同源帧的后续缺失观测才推进计时。阈值前恢复非空 mask 自动清零；单纯卡顿、同帧刷新和显示冻结不累计新的失败证据。
@@ -260,6 +266,6 @@ LOS 找到清晰采样线时提供证据；没找到只能返回 `Uncertain`。�
 
 SAM3 负责首帧提示分割，EdgeTAM 负责后续视频传播。两者在启动时加载，首次播放交接 masks 后才启动视频源时钟。候选初始化和重置由同一工作线程串行执行。设置、权重来源和启动命令见 [tracking](../components/tracking/README.md)。LK 已移除。
 
-2026-11-08 已完成现有播放后入口的持续显示／不停源改造。首帧注册仍按原约定编辑并一次保存；手动恢复、单次自动搜索及候选审核于 2026-11-09 接入。自动门槛的准确率验证、拒绝排除及 what-if 布局问题仍见根目录 [待澄清列表](../待澄清列表.md)。
+2026-11-08 已完成现有播放后入口的持续显示／不停源改造。首帧注册仍按原约定编辑并一次保存；手动恢复、单次自动搜索及候选审核于 2026-11-09 接入。自动门槛的准确率验证、拒绝排除及已确认的 What-if 布局见根目录 [待澄清列表](../待澄清列表.md)。
 
 桌角自动检测失败时可重试或手动选四角。手动输入优先于迟到的自动检测结果。

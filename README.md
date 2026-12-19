@@ -90,12 +90,12 @@ flowchart LR
 | Stage | Capabilities |
 | --- | --- |
 | **1. Calibration & Rectification** | Automatic LSD table-corner detection with manual 4-point correction, physical table dimension confirmation (`72 × 48 in` test default), and planar homography rectification. |
-| **2. First-Frame Registration** | **SAM3** point prompting plus manual rectangle / 4-corner polygon masks and SAM3 click-prompted terrain polygons; `Import list A` / `Import list B` parses Mantic Companion PDFs or JSON catalogs (defaulting List A to [units.video_estimate.json](inputs/units.video_estimate.json)), infers FAQ standard base sizes, assigns per-type IDs (`A1.1`, `B1.1`), optionally marks initial fronts (`F`), commits references once (`S` / `Start video`), and reloads completed archives via `Load registration` or `--registration`. |
+| **2. First-Frame Registration** | **SAM3** point prompting plus manual rectangle / 4-corner polygon masks and SAM3 click-prompted terrain polygons; `Import list A` / `Import list B` parses Mantic Companion PDFs or JSON catalogs (defaulting List A to [units.video_estimate.json](inputs/units.video_estimate.json)), infers FAQ standard base sizes, assigns one ID per army-list entry (`A1`, `A2`, … or `B1`, `B2`, …) and rejects duplicate assignments, optionally marks initial fronts (`F`), commits references once (`S` / `Start video`), and reloads completed archives via `Load registration` or `--registration`. |
 | **3. Tracking & Adaptive Trays** | Propagates registered masks with **EdgeTAM**, using static-unit temporal memory freezing (pausing memory writes for stationary units to suppress long-horizon drift) and a fixed-footprint tray-core guard by default in Live. An independent CPU `TrayWorker` fits known-dimension trays asynchronously (`adaptive` mode: stable reuse → local → full directional Chamfer Beam search requiring `>80%` mask fill and `≥0.50` mask–tray IoU; temporarily un-fitted tracked units display dashed retained trays with instance IDs). `Masks`, `Trays` (`T`), `Labels`, `Terrain`, and `Overlays` (`O`) control display visibility only. |
 | **4. Failure & Identity Recovery** | Continuous mask loss past threshold (default `10 s` in [application/config.py](application/config.py)) triggers one automatic search per newly failed unit (SAM3 text proposals + DINOv2-small CLS retrieval with 2D-aligned fallback; trial gates: cosine `≥ 0.70`, margin `≥ 0.10`, strict `< 0.20` overlap tolerance + trimmed prompts, no Missing competition conflicts). Unresolved units surface in the A/B review list for `Correct`, `No` (one retry), or isolated manual recovery via the red `Correct` action preserving original IDs. |
 | **5. Live Tactical Queries** | Radial unit menu for **Distance** (in-canvas measurement label), **1-to-Many LOS** (4-arrow facing picker, visible sightlines, critical-interval occlusion), **Move** (analytical SAT ray-cast + spatial-angular frontier scheduler for Advance / At the Double / Back / Sidestep / Change facing / Halt with 60 fps vector hover preview; Charge deferred), and **Info** profile inspection/editing. Queries report tray provenance and review warnings. All terrain contributes to Move sampling. Other Yielding units trigger a warning about potentially underestimated reach. Supports non-blocking `Recalibrate` (fixed-camera assumption) and `Debug` snapshot export. |
 | **6. Settled History & Replay** | Continuous SQLite logging (`history.sqlite3`) anchored in source video pixels with metric rule evaluations. Confirms same-ID motion between settled poses (longest valid suffix with ≥3 samples spanning ≥5 s, max gap 3 s and pairwise limits of 10 mm / 5°, Move `>30 mm` with estimated turn, else Rotate `>30°`), preserving anchors across occlusion and recovery. Read-only `Replay` displays each step's own observation time and board state while live video, tracking, and recording continue uninterrupted. |
-| **7. Roadmap** | Registration retains manual `F` front marks. An independent Audience Window and What-if sandboxing remain planned in [TODO.md](TODO.md). |
+| **7. Roadmap** | Registration retains manual `F` front marks. What-if sandboxing is implemented and has passed CPU and PySide6 offscreen checks. Native desktop verification is pending. The independent Audience Window remains planned in [TODO.md](TODO.md). |
 
 ### Setup & Cross-Machine Portability
 
@@ -188,7 +188,8 @@ In read-only **Timeline** mode, press **Space** to play/pause, pick **0.5×–4�
    - 首帧自动 LSD 检测桌角（支持手动四点矫正）→ 确认桌面物理长宽（默认预填 `72 × 48 in` 测试值）→ Homography 平面拉正。
 2. **首帧单位注册、地形与双军表导入**
    - 结合 **SAM3** 正负点提示分割、手绘矩形／四点凸四边形，以及未锁定注册态下的地形多边形／SAM3 点选标注。
-   - 侧栏 `Import list A` / `Import list B` 导入 Mantic Companion PDF 军表或单方 JSON 目录（默认 A 栏预载 [ABC 测试目录](inputs/units.video_estimate.json)），自动按 FAQ 标准底座表与备注推导尺寸、按类型独立编号（`A1.1`、`B1.1`），支持 `F` 标记初始正面。
+   - 侧栏 `Import list A` / `Import list B` 导入 Mantic Companion PDF 军表或单方 JSON 目录（默认 A 栏预载 [ABC 测试目录](inputs/units.video_estimate.json)），自动按 FAQ 标准底座表与备注推导尺寸、按选兵行依次编号（`A1`、`A2`…／`B1`、`B2`…），支持 `F` 标记初始正面。
+   - 每张军表卡只能绑定一个 mask。将已绑定的卡指派给新 mask 会直接替换迁入并使原 mask 恢复未分配；未上场的卡可留空。旧归档保留原 ID。通过 `--units` 指定的无分方普通类型目录仍可重复分配。
    - 草稿常驻内存，`S` 或首次 `Start video` 仅提交一次 reference 并锁定注册；支持 `Load registration` 或 `--registration` 复用已完成归档。
 3. **长时视频追踪与自适应托盘拟合**
    - **SAM3** 完成首帧注册，交由 **EdgeTAM** 持续传播。Live 默认启用静止单位原位冻结（单位静止时暂停写入时序记忆以抑制长时漂移）与固定底座防串占机制，详见 [追踪说明](components/tracking/README.md) 与 [追踪配置](application/config.py)。
@@ -203,7 +204,7 @@ In read-only **Timeline** mode, press **Space** to play/pause, pick **0.5×–4�
    - 由 [GameData](components/game_data.py) 与 [MatchApplication](application/README.md) 以原视频像素为基准持续写盘 `history.sqlite3`（规则与位移在毫米平面计算）。
    - 同一实例在起终点停稳间确认动作（最长有效后缀覆盖 ≥ 5 源秒且含 ≥ 3 个不同帧、相邻间隔 ≤ 3 s、任意两姿态相差 ≤ 10 mm／5°，净位移 `> 30 mm` 记 Move 并附估计转角，否则净转角 `> 30°` 记 Rotate），遮挡、缺失与同 ID 恢复保留锚点。只读 `Replay` 按停稳起点排步并显示每步截图的真实观测时刻，后台直播、追踪与记录不中断。
 7. **待开发项**
-   - 保留注册手动 `F` 正面标记；独立观众窗口与 What-if 推演见 [TODO.md](TODO.md)。
+   - 保留注册手动 `F` 正面标记；What-if 推演已实现并通过 CPU 与 PySide6 离屏检查，原生桌面交互待核对。独立观众窗口仍在规划中，见 [TODO.md](TODO.md)。
 
 ### 环境配置与跨机迁移
 
