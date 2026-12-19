@@ -1,6 +1,7 @@
 """Qt registration and Live inputs; business facts stay in application."""
 from collections import Counter
 from pathlib import Path
+import re
 
 import cv2
 import numpy as np
@@ -11,12 +12,65 @@ from components.game_rules.scene import OBSTACLE_HEIGHT
 from components.homography import transform_points
 from components.homography.geometry import order_corners
 from frontend.presentation import live_units, live_units_key
-from frontend.shared.layers import focus_units
+from frontend.shared.layers import clear_targets, focus_units
 from .board import BoardImages, BoardRenderer, clamped_rectangle
 from .live import HUD_MENU, LiveSelection, MOVE_ORDERS
 from .match_clock import MatchClock
 from .workflows import Workflows
 from .what_if_view import WhatIfSelection
+
+
+# Strip known path-bearing clauses first (handles relative paths and filenames
+# with spaces/dots like "outputs\trial\frame_..." or OneDrive folders), then
+# strip any remaining embedded local paths without touching UI slashes like
+# "TL / TR" or "Clear / Retry".
+_KNOWN_PATH_CLAUSES = (
+    (re.compile(r"\s*\bNew run:\s*.+$", re.IGNORECASE), ""),
+    (re.compile(r"\bRegistration already saved:\s*.+$", re.IGNORECASE), "Registration already saved."),
+    (re.compile(r"\b(Registration complete; final references saved\. Space plays\.)\s+.+$", re.IGNORECASE), r"\1"),
+    (re.compile(r"\bSaved snapshot:\s*.+$", re.IGNORECASE), "Saved snapshot."),
+    (re.compile(r"\bSaved to\s+.+$", re.IGNORECASE), "Saved."),
+    (re.compile(r"\bExpected a PDF file:\s*.+$", re.IGNORECASE), "Expected a PDF file."),
+    (re.compile(r"\b(Invalid unit JSON:)\s+.+?:\s+(.+)$", re.IGNORECASE), r"\1 \2"),
+    (re.compile(r"\b(Invalid offline sample)\s+.+?:\s+(.+)$", re.IGNORECASE), r"\1: \2"),
+)
+_QUOTED_PATH = re.compile(
+    r"""(?P<quote>["'])"""
+    r"(?:[a-z]:[\\/]|\\\\[^\\/\s]+[\\/]|/(?:[^/\s\"']+/)*[^/\s\"']+(?:/[^/\s\"']*|\.[a-z0-9]{1,8}))"
+    r"[^\"']*(?P=quote)",
+    re.IGNORECASE,
+)
+_WIN_DIR_SEG = r"[^\s\\/:;|\"'\n](?:[^\\/:;|\"'\n]*[^\s\\/:;|\"'\n])?[\\/]"
+_POSIX_DIR_SEG = r"[^\s/\\:;|\"'\n](?:[^/\\:;|\"'\n]*[^\s/\\:;|\"'\n])?/"
+_UNQUOTED_PATH = re.compile(
+    r"(?<!\S)(?:"
+    rf"(?:[a-z]:[\\/]|\\\\[^\\/\s]+[\\/])(?:{_WIN_DIR_SEG})*[^\s\\/:;|\"'\n]+"
+    rf"|/(?:{_POSIX_DIR_SEG})+[^\s/\\:;|\"'\n]+"
+    r"|/[a-z0-9._-]+\.[a-z0-9]{1,8}(?=[\s:;.,|)\]\n]|$)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def note_summary(note):
+    """Keep actionable clauses and leave local paths in the full tooltip."""
+    text = note
+    for pattern, replacement in _KNOWN_PATH_CLAUSES:
+        text = pattern.sub(replacement, text)
+    text = _QUOTED_PATH.sub("", text)
+    text = _UNQUOTED_PATH.sub("", text)
+    text = re.sub(r" +", " ", text)
+    text = re.sub(r"\s+([.;:])", r"\1", text)
+    text = re.sub(r"^[.;:\s]+", "", text).strip(" \n|;:")
+    text = re.sub(r"(\d+ saved masks)\. Preparing tracking; Start video when ready\.", r"\1 · Preparing tracking", text)
+    if text.startswith("Imported list "):
+        text = re.sub(r" Tray sizes filled: \d+/\d+; check unit-specific base sizes\.", "", text)
+        if "Tray sizes filled:" in note and "sizes unavailable" not in note:
+            text += " Check base sizes."
+        text = text.replace(" sizes unavailable; check the unit profiles or import a catalog with explicit sizes.",
+                            " tray sizes unavailable.")
+        text = text.replace(" masks from the replaced list.", " masks.")
+    return text or "See details"
 
 
 class MatchBridge(QObject):
@@ -398,6 +452,7 @@ class MatchBridge(QObject):
             mode=self.mode,
             manualVertices=self._manual_vertices.copy(),
             selected=self.selected,
+            recoveryBadgeId=self.flow.recovery_badge_id,
             hoverObjectId=self._hover_object_id if (editable and not terrain_active and self._hover_object_id in object_ids) else -1,
             selectedLabel=selected_unit or f"Mask {self.selected}",
             hasSelection=self.selected in object_ids,
@@ -433,10 +488,11 @@ class MatchBridge(QObject):
             inputsFolder=self._inputs_folder,
             archivesFolder=self._archives_folder,
         )
+        note = self.notice or calibration_error or self.display_note(state)
         telemetry = dict(
             offlinePosition=self.match.offline_position if self.offline else 0,
             offlineObservation=state.note if self.offline else "",
-            note=self.notice or calibration_error or self.display_note(state),
+            note=note, noteSummary=note_summary(note),
             noticeError=bool(self.notice or calibration_error),
             historyWarning=state.history_warning or "",
             sourceTime=f"{state.source_ref.timestamp_seconds:.2f}",
@@ -462,6 +518,8 @@ class MatchBridge(QObject):
                                           selection.unit_id if selection.tool == "select" else None,
                                           focus=focus_units(selection.unit_id, selection.target_id, state.what_if.result))
         if updated:
+            if not selection.dragging:
+                selection.reposition(badges_ready=True)
             self.images.publish(layer, kind="overlay")
             self._has_overlay = True
             self._overlay_revision += 1
@@ -538,7 +596,7 @@ class MatchBridge(QObject):
             labels=self.show_labels,
             terrain=self.show_terrain,
             selected_terrain=self.flow.selected_terrain_id,
-            synchronous=synchronous, focus=focus,
+            synchronous=synchronous, focus=focus, clear_ids=clear_targets(result),
         )
         # Resolve the latest display intent before accepting an asynchronous layer.
         if not overlay_updated:

@@ -44,6 +44,12 @@ def focus_units(selected, target, result):
     return frozenset(ids)
 
 
+def clear_targets(result):
+    if not result or result.get("mode") != "los_many" or result.get("status") != "ok":
+        return frozenset()
+    return frozenset(t["unit_id"] for t in result["targets"] if t["status"] == "clear")
+
+
 def _tape_marks(line_mm, project, screen_scale):
     """Project physical half-inch stations before rounding, including both contacts."""
     start, end = np.asarray(line_mm, dtype=float)
@@ -58,11 +64,22 @@ def _tape_marks(line_mm, project, screen_scale):
         return []
     normal = np.array([-delta[1], delta[0]]) / (pixels * screen_scale)
     spacing = np.linalg.norm(np.diff(points, axis=0), axis=1) * screen_scale
+    density = spacing * 25.4 / np.diff(offsets)
     marks = []
+    last = points[0]
     for i, center in enumerate(points):
         cap = i in (0, len(points) - 1)
-        if not cap and i % 2 and min(spacing[i-1], spacing[i]) < 4 - 1e-8:
-            continue
+        if not cap:
+            # Account for a partial last interval and local perspective.
+            ppi = min(density[i-1], density[i]) + 1e-8
+            # Steps count half-inch stations. Below 2 px/in use multiples of 5 in.
+            step = (1 if ppi >= 8 else 2 if ppi >= 4 else 4 if ppi >= 2
+                    else 10 * int(np.ceil(4 / (5 * ppi))))
+            if i % step or np.linalg.norm(center - last) * screen_scale < 4 - 1e-8:
+                continue
+            if np.linalg.norm(points[-1] - center) * screen_scale < 4 - 1e-8:
+                continue
+        last = center
         arm = normal * (8 if cap else 3 if i % 2 else 5)
         marks.append((np.stack((center - arm, center + arm)), cap))
     return marks
@@ -158,7 +175,7 @@ class _Overlay:
         targets.extend((unit, "no_height") for unit in result["ignored_no_height_units"])
         for unit, status in targets:
             points, color = self.project(unit["corners_mm"]), _TRAY_COLORS[status]
-            self.polygon(points, color, 80)
+            self.polygon(points, color, 76 if status == "clear" else 80)
             if unit.get("retained"):
                 self._dashed_polygon(points, color, 238)
             else:

@@ -256,7 +256,8 @@ class LiveSelection:
                                selected_obj, arc_anchor, card_px_h)
 
     @staticmethod
-    def place_card(size, viewport, boxes, badges, selected_obj, arc_anchor, card_px_h, *, protected=(), arc_left=False):
+    def place_card(size, viewport, boxes, badges, selected_obj, arc_anchor, card_px_h, *,
+                   protected=(), arc_left=False, unit_center=None):
         """Score normalized HUD positions against units, labels and the menu arc."""
         width, height = size
         vw, vh = viewport
@@ -264,7 +265,7 @@ class LiveSelection:
                               (vh - 24.0) / HUD_MENU["menuHeight"]))
         eff_w = max(1.0, vw / scale)
         eff_h = max(1.0, vh / scale)
-        cw, ch = 278.0 / eff_w, card_px_h / eff_h
+        cw, ch = (274.0 if protected else 278.0) / eff_w, card_px_h / eff_h
         min_x, max_x = cw * 0.5 + 0.01, max(cw * 0.5 + 0.01, 1.0 - cw * 0.5 - 0.01)
         min_y, max_y = ch * 0.5 + 0.015, max(ch * 0.5 + 0.015, 1.0 - ch * 0.5 - 0.015)
 
@@ -306,6 +307,14 @@ class LiveSelection:
             (ux, ay1 + ch * 0.5 + gap),
             (ax1 + cw * 0.5 + gap, uy),
         ]
+        if protected:
+            ux, uy = unit_center
+            left, top, right, bottom = protected[0]
+            # Above or below the handles, align the menu-side edge with the unit.
+            near_x = ux + (1 if arc_left else -1) * cw * .5
+            for x in (near_x, ux):
+                cands.extend(((x, top - ch * .5 - gap), (x, bottom + ch * .5 + gap)))
+            cands.extend(((left - cw * .5 - gap, uy), (right + cw * .5 + gap, uy)))
         angles = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
         for radius in (0.14, 0.22, 0.30, 0.40):
             for ang in angles:
@@ -358,24 +367,29 @@ class LiveSelection:
         lead_dist = np.hypot(dx_edge * aspect, dy_edge)
         ctr_dist = np.hypot((centers[:, 0] - ux) * aspect, centers[:, 1] - uy)
         dist_cost = 6.0 * lead_dist + 8.0 * lead_dist ** 2 + 1.4 * ctr_dist
-        right_bias = np.where(centers[:, 0] > ux, 0.04, 0.0)
-        menu_exclude = np.where(arc_cnt > 0, 1e6, 0.0) if (arc_cnt == 0).any() else 0.0
-
-        cost = (menu_exclude
-                + 2.4 * self_occ + 0.35 * self_cnt
-                + 6.0 * arc_ratio + 1.8 * arc_cnt
-                + 4.5 * other_ratio + 0.06 * other_cnt
-                + 1.05 * badge_occ + 0.30 * badge_cnt
-                + dist_cost + right_bias)
-        if own_badges:
-            cost += 50 * (badge_inter[:, own_badges] > 0).any(axis=1)
         if protected:
-            _, covered, _ = overlap_metrics(np.asarray(protected))
-            if (covered == 0).any():
-                cost[covered > 0] = np.inf
-            elif (self_cnt == 0).any():
-                # The current unit takes priority over its original ghost.
-                cost[self_cnt > 0] = np.inf
+            # The arc can shift outward in QML. Prioritize the handles, then
+            # short leaders on the side opposite the arc and a visible ghost.
+            _, _, overlaps = overlap_metrics(np.asarray(protected))
+            wrong_side = centers[:, 0] < ux if arc_left else centers[:, 0] > ux
+            cost = (dist_cost * 4 + wrong_side * 1.5 + arc_ratio + other_ratio
+                    + .2 * badge_occ + .6 * (overlaps[:, 1:] > 0).any(axis=1))
+            if (overlaps[:, 0] == 0).any():
+                cost[overlaps[:, 0] > 0] = np.inf
+            else:
+                cost += 100 * self_occ
+        else:
+            right_bias = np.where(centers[:, 0] > ux, 0.04, 0.0)
+            menu_exclude = np.where(arc_cnt > 0, 1e6, 0.0) if (arc_cnt == 0).any() else 0.0
+
+            cost = (menu_exclude
+                    + 2.4 * self_occ + 0.35 * self_cnt
+                    + 6.0 * arc_ratio + 1.8 * arc_cnt
+                    + 4.5 * other_ratio + 0.06 * other_cnt
+                    + 1.05 * badge_occ + 0.30 * badge_cnt
+                    + dist_cost + right_bias)
+            if own_badges:
+                cost += 50 * (badge_inter[:, own_badges] > 0).any(axis=1)
         best = int(np.argmin(cost))
         return float(centers[best, 0]), float(centers[best, 1])
 

@@ -21,13 +21,7 @@ Rectangle {
     }
 
     onSelectedIdChanged: loadSelected()
-    onVisibleChanged: {
-        if (!visible) {
-            confirmDelete = false
-        } else {
-            loadSelected()
-        }
-    }
+    onVisibleChanged: if (!visible) confirmDelete = false
 
     Connections {
         target: flow

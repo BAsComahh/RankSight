@@ -140,9 +140,7 @@ def unit_badge_label(state, unit_id):
     catalog = state.units.types.get(unit["type_id"], {})
     name = str(catalog.get("unit_name") or "").strip()
     if not name:
-        raw = str(catalog.get("name") or "").strip()
-        if raw and len(raw) <= 28:
-            name = raw
+        name = str(catalog.get("name") or "").strip()
     return name or str(unit_id)
 
 
@@ -216,33 +214,6 @@ def _rect_distance(box, target):
     return float((dx * dx + dy * dy) ** 0.5)
 
 
-def nearest_rect_points(box, target):
-    bx = min(max((box[0] + box[2]) / 2.0, target[0]), target[2])
-    by = min(max((box[1] + box[3]) / 2.0, target[1]), target[3])
-    px = min(max(bx, box[0]), box[2])
-    py = min(max(by, box[1]), box[3])
-    return (int(round(px)), int(round(py))), (int(round(bx)), int(round(by)))
-
-
-def draw_badge_leader(canvas, box, target, distance, border_bgr, scale, *, replay=False, opacity=1.):
-    if distance <= round(9 * scale):
-        return
-    start, end = nearest_rect_points(box, target)
-    if replay:
-        halo, stroke, tip = (26, 20, 12), border_bgr, (247, 243, 237)
-        halo_width, stroke_width, tip_size = 3.0, 1.5, 3.2
-    else:
-        halo = (12, 20, 26, round(220 * opacity))
-        stroke = (*border_bgr, round(245 * opacity))
-        tip = (237, 243, 247, round(255 * opacity))
-        halo_width, stroke_width, tip_size = 3.2, 1.6, 2.5
-    cv2.line(canvas, start, end, halo, max(3, round(halo_width * scale)), cv2.LINE_AA)
-    cv2.line(canvas, start, end, stroke, max(1, round(stroke_width * scale)), cv2.LINE_AA)
-    if not replay:
-        cv2.circle(canvas, end, max(3, round(3.5 * scale)), (12, 20, 26, round(240 * opacity)), -1, cv2.LINE_AA)
-    cv2.circle(canvas, end, max(3 if replay else 2, round(tip_size * scale)), tip, -1, cv2.LINE_AA)
-
-
 def clamped_rectangle(x0, y0, x1, y1, size):
     width, height = size
     left, right = sorted((min(max(x0, 0), width - 1), min(max(x1, 0), width - 1)))
@@ -270,7 +241,7 @@ def _place_label_box(unit_box, box_w, box_h, frame_w, frame_h, scale, integral, 
 
     best_box = None
     best_score = None
-    gaps = (round(7 * scale), round(16 * scale), round(28 * scale), round(44 * scale), round(66 * scale), round(94 * scale))
+    gaps = (round(7 * scale), round(16 * scale), round(28 * scale), round(40 * scale))
 
     for ring_idx, gap in enumerate(gaps):
         candidates = (
@@ -300,10 +271,12 @@ def _place_label_box(unit_box, box_w, box_h, frame_w, frame_h, scale, integral, 
             x = int(max(4, min(max_x, round(raw_x))))
             y = int(max(4, min(max_y, round(raw_y))))
             cand = (x, y, x + box_w, y + box_h)
+            dist = _rect_distance(cand, unit_box)
+            if dist > 40 * scale:
+                continue
             padded = (x - margin, y - margin, x + box_w + margin, y + box_h + margin)
             lbl_overlap = sum(_rect_overlap(padded, prev) for prev in placed_boxes)
             occ_blocks = occ_score(x, y)
-            dist = _rect_distance(cand, unit_box)
             score = lbl_overlap * 10000.0 + occ_blocks * 250.0 + dist * 1.2 + dir_bias
             if best_score is None or score < best_score:
                 best_score = score
@@ -315,8 +288,10 @@ def _place_label_box(unit_box, box_w, box_h, frame_w, frame_h, scale, integral, 
 
     if best_box is None:
         x = int(max(4, min(max_x, round(umx - box_w * 0.5))))
-        y = int(max(4, min(max_y, round(uy0 - round(7 * scale) - box_h))))
+        y = int(max(4, min(max_y, round(umy - box_h * 0.5))))
         best_box = (x, y, x + box_w, y + box_h)
+        if _rect_distance(best_box, unit_box) > 40 * scale:
+            return None  # No visible anchor for an off-board unit.
     return best_box
 
 
@@ -340,6 +315,8 @@ def place_badges(entries, occ, frame_w, frame_h, scale, *, pre_placed=()):
         _, unit_box, label, dot_bgr, _, _, _ = entry
         bw, bh = measure_pill_box(label, scale, has_dot=dot_bgr is not None)
         box = _place_label_box(unit_box, bw, bh, frame_w, frame_h, scale, integral, ds, placed_boxes)
+        if box is None:
+            continue
         placed_boxes.append(box)
         dist = _rect_distance(box, unit_box)
         results.append((box, entry, dist))
@@ -359,13 +336,15 @@ def draw_corner_brackets(frame, x, y, right, bottom, color, thickness, span):
 
 
 def badge_dict(box, width, height, label, dot_bgr, border_bgr, *, kind="unit", object_id=-1, unit_id="",
-               name="", active=False, unconfirmed=False, opacity=1.):
+               name="", active=False, unconfirmed=False, opacity=1., unit_box=None):
     return {
         "x": box[0] / width,
         "y": box[1] / height,
         "w": (box[2] - box[0]) / width,
         "h": (box[3] - box[1]) / height,
         "text": str(label),
+        "unitBounds": [unit_box[0] / width, unit_box[1] / height,
+                       unit_box[2] / width, unit_box[3] / height] if unit_box is not None else [],
         "fullText": f"{unit_id} · {name}" if unit_id and name and name != unit_id else str(label),
         "opacity": opacity,
         "dot": bgr_hex(dot_bgr) if dot_bgr is not None else "",
@@ -405,8 +384,9 @@ def _retained_image_tray(state, prediction, object_id):
                          state.board.calibration_version, image_to_plane=state.board.image_to_plane)
 
 
-def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="", focus=frozenset()):
-    """Build transparent BGRA overlay (terrain + masks + trays + leader lines) & crisp QML badge coords."""
+def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, terrain=True,
+                         selected_terrain="", focus=frozenset(), clear_ids=frozenset()):
+    """Build transparent BGRA overlay (terrain + masks + trays) & crisp QML badge coords."""
     width, height = size
     scale = max(1.0, height / 720.0)
     rgba = np.zeros((height, width, 4), np.uint8)
@@ -484,9 +464,9 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
             sub = mask_arr[y0:y1, x0:x1].astype(np.uint8)
             occ[y0:y1, x0:x1][sub != 0] = 1
             if masks:
-                fill_alpha = round(38 * opacity)
-                roi = rgba[y0:y1, x0:x1]
-                roi[sub != 0] = (*color, fill_alpha)
+                if unit_id not in clear_ids:
+                    roi = rgba[y0:y1, x0:x1]
+                    roi[sub != 0] = (*color, round(76 * opacity))
                 contours, _ = cv2.findContours(sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=(x0, y0))
                 contour = SELECTION_BGR if is_reg_selected else color
                 cv2.drawContours(rgba, contours, -1, (*contour, round(200 * opacity)),
@@ -548,10 +528,9 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
                 _, unit_box, label, dot, border_bgr, object_id, is_active = entry
                 uid = bindings.get(object_id, "")
                 opacity = .42 if focus and uid not in focus else 1.
-                draw_badge_leader(rgba, box, unit_box, dist, border_bgr, scale, opacity=opacity)
                 badges.append(badge_dict(
                     box, width, height, label, dot, border_bgr,
-                    kind=kind, object_id=object_id, unit_id=uid,
+                    kind=kind, object_id=object_id, unit_id=uid, unit_box=unit_box,
                     name=unit_badge_label(state, uid), opacity=opacity,
                     active=is_active, unconfirmed=object_id in unconfirmed_ids,
                 ))
@@ -611,13 +590,14 @@ class BoardRenderer:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     @staticmethod
-    def overlay_key(state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="", focus=frozenset()):
+    def overlay_key(state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="",
+                    focus=frozenset(), clear_ids=frozenset()):
         size = state.current.frame.shape[1::-1]
         return (
             state.source_ref.generation,
             state.current.overlay_epoch,
             selected,
-            focus,
+            focus, clear_ids,
             selected_terrain if state.stage == "register" else "",
             size,
             state.stage,
@@ -651,10 +631,10 @@ class BoardRenderer:
 
     @staticmethod
     def _bake_task(key, args):
-        state, size, selected, masks, trays, labels, terrain, selected_terrain, focus = args
+        state, size, selected, masks, trays, labels, terrain, selected_terrain, focus, clear_ids = args
         rgba, badges = _bake_static_overlay(
             state, size, selected=selected, masks=masks, trays=trays,
-            labels=labels, terrain=terrain, selected_terrain=selected_terrain, focus=focus,
+            labels=labels, terrain=terrain, selected_terrain=selected_terrain, focus=focus, clear_ids=clear_ids,
         )
         hit_units = None
         prediction = state.current.prediction
@@ -670,18 +650,21 @@ class BoardRenderer:
         return key, rgba, badges, hit_units
 
     def sync_overlay(self, state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="",
-                     focus=frozenset(), synchronous=False):
+                     focus=frozenset(), clear_ids=frozenset(), synchronous=False):
         """Return (updated, overlay_rgba_or_None); updates self.badges in lockstep."""
         if self._closed:
             return False, None
         key = self.overlay_key(
             state, selected=selected, masks=masks, trays=trays,
-            labels=labels, terrain=terrain, selected_terrain=selected_terrain, focus=focus,
+            labels=labels, terrain=terrain, selected_terrain=selected_terrain, focus=focus, clear_ids=clear_ids,
         )
         # Only the observation revision may lag during continuous playback.
         self._display_intent = key[:-1]
         self._pending_overlay = None
+        # A new LOS layer must never coexist with the previous mask fill.
         synchronous = (synchronous or not state.playing
+                       or (self._overlay_key is None and bool(clear_ids))
+                       or (self._overlay_key is not None and self._overlay_key[4] != clear_ids)
                        or (self._overlay_key is not None and self._overlay_key[:2] != key[:2])
                        or (self._in_flight_key is not None and self._in_flight_key[:2] != key[:2]))
         if synchronous:
@@ -690,7 +673,7 @@ class BoardRenderer:
         if key == self._overlay_key:
             self._in_flight_key = None
             return False, None
-        args = (state, state.current.frame.shape[1::-1], selected, masks, trays, labels, terrain, selected_terrain, focus)
+        args = (state, state.current.frame.shape[1::-1], selected, masks, trays, labels, terrain, selected_terrain, focus, clear_ids)
         if synchronous:
             self._overlay_key, rgba, self.badges, self.hit_units = self._bake_task(key, args)
             return True, rgba

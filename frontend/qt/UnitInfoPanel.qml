@@ -23,7 +23,6 @@ Rectangle {
     }
 
     Component.onCompleted: loadFields()
-    onVisibleChanged: if (visible) loadFields()
 
     Connections {
         target: flow

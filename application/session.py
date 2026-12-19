@@ -373,6 +373,7 @@ class MatchSession:
                                 recovery_observations=self.recovery_observations)
         data.record_history(kind="registration")
         self.mark_changed()
+        print(f"New run: {folder}", flush=True)
         self.note = f"Loaded {len(draft['prediction']['object_ids'])} saved masks. Preparing tracking; Start video when ready. New run: {folder}"
 
     def _history_stores(self):

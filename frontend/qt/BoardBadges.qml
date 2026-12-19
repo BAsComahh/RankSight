@@ -11,8 +11,6 @@ Item {
     property string selectedTerrainId: ""
     property int hoverObjectId: -1
     property rect readoutBounds
-    readonly property bool compact: hud !== null && hud.visible &&
-        (hud.viewData.tool === "distance" || hud.viewData.facingArrows?.length > 0)
     // Solve the observer first. Only the second endpoint depends on its final box.
     readonly property Item observer: {
         if (!targetUnitId || !selectedUnitId) return null
@@ -25,10 +23,53 @@ Item {
 
     // The card solver sees the short pill. Resolve the actual expanded text
     // against the final scaled controls, without moving a tracking anchor.
-    function position(x, y, w, h, selected, target) {
+    // Nearest points on the capsule and the unit's axis-aligned bounds.
+    // The capsule is a horizontal segment enlarged by its end radius.
+    function leaderFor(x, y, w, h, bounds) {
+        if (!bounds || bounds.length !== 4) return Qt.rect(x, y, 0, 0)
+        const r = Math.min(w, h) / 2
+        const ux = Math.max(bounds[0]*width, Math.min(bounds[2]*width, x+w/2))
+        const uy = Math.max(bounds[1]*height, Math.min(bounds[3]*height, y+h/2))
+        const dx = ux - Math.max(x+r, Math.min(x+w-r, ux))
+        const dy = uy - (y+h/2)
+        const d = Math.hypot(dx, dy)
+        const k = d > r ? 1 - r/d : 0
+        return Qt.rect(ux-dx*k, uy-dy*k, dx*k, dy*k)
+    }
+
+    function position(x, y, w, h, selected, target, bounds) {
         const clampX = v => Math.max(2, Math.min(width - w - 2, v))
         const clampY = v => Math.max(2, Math.min(height - h - 2, v))
-        const home = Qt.point(clampX(x), clampY(y))
+        function bounded(px, py) {
+            px = clampX(px)
+            py = clampY(py)
+            const line = leaderFor(px, py, w, h, bounds)
+            const d = Math.hypot(line.width, line.height)
+            if (d <= 40) return Qt.point(px, py)
+            const shift = 1 - 39.999999/d
+            let x = clampX(px + line.width * shift)
+            let y = clampY(py + line.height * shift)
+            const clipped = leaderFor(x, y, w, h, bounds)
+            if (Math.hypot(clipped.width, clipped.height) <= 40) return Qt.point(x, y)
+
+            // A corner can clip part of the correction. Bisect inside the board
+            // toward the closest feasible pill, keeping the in-range endpoint.
+            let nearX = clampX((bounds[0] + bounds[2]) * width/2 - w/2)
+            let nearY = clampY((bounds[1] + bounds[3]) * height/2 - h/2)
+            for (let i = 0; i < 20; ++i) {
+                const mx = (x + nearX)/2, my = (y + nearY)/2
+                const gap = leaderFor(mx, my, w, h, bounds)
+                if (Math.hypot(gap.width, gap.height) <= 40) {
+                    nearX = mx
+                    nearY = my
+                } else {
+                    x = mx
+                    y = my
+                }
+            }
+            return Qt.point(nearX, nearY)
+        }
+        const home = bounded(x, y)
         if (!hud || !hud.visible) return home
         const data = hud.viewData
         const blocks = []
@@ -50,9 +91,6 @@ Item {
             leaderIndex = blocks.length
             blocks.push(Qt.rect(Math.min(ux, ex)-2, Math.min(uy, ey)-2, Math.abs(ux-ex)+4, Math.abs(uy-ey)+4))
         }
-        if (selected && data.facingArrows?.length) {
-            for (const arrow of data.facingArrows) blocks.push(hud.facingBounds(arrow))
-        }
         if (selected && data.query.showDistance) {
             if (readoutBounds.width) blocks.push(readoutBounds)
             const [a,b] = data.query.contacts
@@ -71,8 +109,8 @@ Item {
         }
         let best = home, cost = Infinity
         for (const px of xs) for (const py of ys) {
-            const p = Qt.point(px, py)
-            let score = Math.hypot(px - home.x, py - home.y)
+            const p = bounded(px, py)
+            let score = Math.hypot(p.x - home.x, p.y - home.y)
             for (let i = 0; i < blocks.length; ++i) {
                 if (overlaps(p, blocks[i])) score += i === 0 ? 1e6 : i === leaderIndex ? 500 : 1e4
             }
@@ -110,10 +148,8 @@ Item {
             readonly property bool isTerrain: modelData.kind === "terrain"
             readonly property bool isUnit: modelData.kind === "unit"
             readonly property bool named: isUnit || modelData.kind === "retained_tray"
-            readonly property bool queryBadge: badgeLayer.compact && named && (isSelected || isTarget)
             readonly property bool hovered: hover.hovered || compactHover.hovered
-            readonly property bool expanded: named && (hovered || isDropHover
-                || (!badgeLayer.compact && (isSelected || isTarget)))
+            readonly property bool expanded: named && (hovered || isDropHover || isSelected || isTarget)
             readonly property string displayText: expanded && modelData.fullText ? modelData.fullText : modelData.text
             objectName: "badge_" + (modelData.unitId || modelData.objectId)
             z: hovered ? 3 : isSelected ? 2 : isTarget ? 1 : 0
@@ -130,23 +166,23 @@ Item {
             readonly property real targetH: Math.max(18, Math.round(modelData.h * badgeLayer.height))
             readonly property real targetW: Math.max(row.implicitWidth + 14, Math.round(modelData.w * badgeLayer.width))
 
-            width: targetW
+            width: Math.max(0, Math.min(targetW, badgeLayer.width - 4))
             height: targetH
             function place(w) {
                 return badgeLayer.position(
                     (modelData.x + modelData.w * 0.5) * badgeLayer.width - w * 0.5,
                     (modelData.y + modelData.h * 0.5) * badgeLayer.height - height * 0.5,
-                    w, height, (isSelected || isTarget) && !isTerrain, isTarget && !isSelected)
+                    w, height, (isSelected || isTarget) && !isTerrain, isTarget && !isSelected, modelData.unitBounds)
             }
-            // An expanded name can move around the ruler or a facing button.
+            // An expanded name can move around the ruler or the menu.
             // Keep its short ID's passive hover area alive until the pointer leaves.
             TextMetrics {
                 id: shortText
                 font: label.font
-                text: pill.queryBadge ? pill.modelData.text : ""
+                text: pill.named ? pill.modelData.text : ""
             }
             Item {
-                visible: pill.queryBadge
+                visible: pill.named
                 width: Math.max(shortText.advanceWidth + (dot.visible ? dot.width + row.spacing : 0) + 14,
                                 Math.round(pill.modelData.w * badgeLayer.width))
                 height: pill.height
@@ -159,6 +195,21 @@ Item {
             x: location.x
             y: location.y
             readonly property real radius: height / 2
+            readonly property rect leader: badgeLayer.leaderFor(x, y, width, height, modelData.unitBounds)
+            Rectangle {
+                objectName: "badgeLeader_" + pill.modelData.unitId
+                enabled: false
+                visible: width > 0
+                x: pill.leader.x - pill.x
+                y: pill.leader.y - pill.y - height/2
+                width: Math.hypot(pill.leader.width, pill.leader.height)
+                height: 1.5
+                transformOrigin: Item.Left
+                rotation: Math.atan2(pill.leader.height, pill.leader.width) * 180 / Math.PI
+                color: pill.modelData.border
+                opacity: 0.85 * pill.badgeOpacity
+                antialiasing: true
+            }
             Rectangle {
                 anchors.fill: parent
                 opacity: pill.badgeOpacity
@@ -179,6 +230,7 @@ Item {
             RowLayout {
                 id: row
                 anchors.centerIn: parent
+                width: Math.max(0, pill.width - 14)
                 spacing: 5
 
                 Rectangle {
@@ -193,6 +245,9 @@ Item {
 
                 Text {
                     id: label
+                    Layout.minimumWidth: 0
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
                     text: pill.displayText
                     textFormat: Text.PlainText
                     color: pill.dimmed ? Theme.badgeQuietInk : pill.isSelected ? Theme.overlaySelection : Theme.badgeInk

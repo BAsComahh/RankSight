@@ -97,28 +97,15 @@ Rectangle {
                     Layout.fillWidth: true
 
                     HoverHandler { id: captionHover }
-                    ToolTip {
+                    Accessible.name: panel.preview
+                    ConsoleToolTip {
                         objectName: "liveQueryTooltip"
-                        visible: captionHover.hovered && !panel.detailsOpen && text.length > 0
+                        host: caption
+                        showing: captionHover.hovered && !panel.detailsOpen
                         delay: 450
-                        closePolicy: Popup.NoAutoClose
-                        width: Math.min(implicitWidth, panel.width - 24, 460)
-                        x: (caption.width - width) / 2
+                        maximumWidth: Math.min(panel.width - 24, 460)
+                        canvasStyle: true
                         text: panel.preview
-                        contentItem: Text {
-                            text: panel.preview
-                            textFormat: Text.PlainText
-                            font.family: Theme.fontBody
-                            font.pixelSize: Theme.textSm
-                            color: Theme.canvasGlassInk
-                            maximumLineCount: 4
-                            elide: Text.ElideRight
-                        }
-                        background: Rectangle {
-                            color: Theme.canvasGlassSubtle
-                            border.color: Theme.canvasGlassBorder
-                            radius: Theme.radiusSm
-                        }
                     }
                 }
 

@@ -5,8 +5,8 @@ import math
 import cv2
 import numpy as np
 
-from frontend.shared.layers import _Overlay
-from .board import (SIDE_A_BGR, SIDE_B_BGR, badge_dict, draw_badge_leader, draw_dashed_poly,
+from frontend.shared.layers import _Overlay, clear_targets
+from .board import (SIDE_A_BGR, SIDE_B_BGR, badge_dict, draw_dashed_poly,
                     draw_pill_tag, place_badges)
 from .live import HUD_MENU, LiveSelection, MOVE_ORDERS, _MoveIndex, _place_facing_arrow, distance_readout
 from .profile_form import combat_stats
@@ -90,7 +90,8 @@ class WhatIfRenderer:
                              if not unit["removed"] and unit["corners_mm"] is not None}
 
     def overlay(self, scene, trays, labels, terrain, dragging, selected=None, *, focus=frozenset()):
-        key = self.video_key, scene.scene_revision, trays, labels, terrain, dragging, selected, focus
+        clear_ids = clear_targets(scene.result)
+        key = self.video_key, scene.scene_revision, trays, labels, terrain, dragging, selected, focus, clear_ids
         if self.overlay_key == key:
             return False, None
         self.overlay_key = key
@@ -123,7 +124,8 @@ class WhatIfRenderer:
             pts = _pixels(poly)
             if trays:
                 opacity = .42 if focus and uid not in focus else 1.
-                cv2.fillConvexPoly(canvas, pts, (*color, round(38 * opacity)))
+                if uid not in clear_ids:
+                    cv2.fillConvexPoly(canvas, pts, (*color, round(38 * opacity)))
                 _outline(canvas, poly, (*color, round(255 * opacity)), opacity=opacity)
                 if uid in scene.overlapping_unit_ids:
                     center, _, handles = _handles(poly)
@@ -146,8 +148,7 @@ class WhatIfRenderer:
             if reserved and uid != selected and math.dist(center, np.clip(center, box[:2], box[2:])) < radius:
                 continue
             opacity = .42 if focus and uid not in focus else 1.
-            draw_badge_leader(canvas, box, target, dist, color, 1., opacity=opacity)
-            self.badges.append(badge_dict(box, w, h, uid, color, color, unit_id=uid,
+            self.badges.append(badge_dict(box, w, h, uid, color, color, unit_id=uid, unit_box=target,
                                           name=scene.units[uid].get("unit_name"), opacity=opacity))
         return True, canvas
 
@@ -158,7 +159,7 @@ class WhatIfRenderer:
             return False, None
         self.interactive_key = key
         if self.query_key != query_key:
-            painter = _Overlay(self.size[::-1], self.mm_to_canvas)
+            painter = _Overlay(self.size[::-1], self.mm_to_canvas, screen_scale=1.)
             if scene.result:
                 painter.result(scene.result)
             self.query_key, self.query_layer = query_key, painter.bgra
@@ -209,6 +210,7 @@ class WhatIfSelection:
         self.tool, self.order = "select", "advance"
         self.anchor = self.card_anchor = (.5, .5)
         self.menu_left = False
+        self.card_dragged = False
         self.gesture_revision = self.hover_revision = 0
         self._press = self.preview = self.hover_handle = self._move_index = None
         self.cursor = ""
@@ -223,15 +225,25 @@ class WhatIfSelection:
     def scope(self):
         return self.scene.session_id, self.scene.scene_revision, self.renderer.size
 
+    def _select_unit(self, uid):
+        if uid != self.unit_id:
+            self.card_dragged = False
+            self.unit_id = uid
+
     def sync(self, scene, size):
-        old = self.scope if self.scene is not None else None
+        previous = self.scene
+        old = self.scope if previous is not None else None
         self.renderer.layout(scene, size)
         self.scene = scene
         if old != self.scope:
             self.cancel()
             if self.unit_id not in self.renderer.polygons:
-                self.unit_id = None
+                self._select_unit(None)
                 self._select_tool("select")
+            elif self.card_dragged and not np.array_equal(
+                    previous.units[self.unit_id]["corners_mm"], scene.units[self.unit_id]["corners_mm"]):
+                # A viewport change reprojects the tray without moving it in the scene.
+                self.card_dragged = False
             if self.target_id not in self.renderer.polygons:
                 self.target_id = None
             self.reposition()
@@ -239,7 +251,7 @@ class WhatIfSelection:
             self._move_index = None
             self.hover(None)
 
-    def reposition(self, anchor=None):
+    def reposition(self, anchor=None, *, badges_ready=False):
         if not self.unit_id:
             return
         view = self.renderer
@@ -250,8 +262,11 @@ class WhatIfSelection:
         # arc itself against the far edge can put buttons across the unit.
         extent = HUD_MENU["menuWidth"] - HUD_MENU["arcCx"] + 12
         self.menu_left = center[0] + radius + extent > width and center[0] > width / 2
-        self.anchor = ((center[0] + (-radius if self.menu_left else radius)) / width,
-                       (center if anchor is None else anchor)[1] / height)
+        if not badges_ready:
+            self.anchor = ((center[0] + (-radius if self.menu_left else radius)) / width,
+                           (center if anchor is None else anchor)[1] / height)
+        if self.card_dragged:
+            return
         boxes = {uid: (*(points.min(axis=0) / view.size), *(points.max(axis=0) / view.size))
                  for uid, points in view.polygons.items()}
         boxes[self.unit_id] = (*((center - radius) / view.size), *((center + radius) / view.size))
@@ -263,9 +278,11 @@ class WhatIfSelection:
                 protected.append((*((origin.min(axis=0) - 6) / view.size),
                                   *((origin.max(axis=0) + 6) / view.size)))
         self.card_anchor = LiveSelection.place_card(view.size, view.size, boxes, badges, self.unit_id,
-                                                    self.anchor, 186., protected=protected, arc_left=self.menu_left)
+                                                    self.anchor, 186., protected=protected, arc_left=self.menu_left,
+                                                    unit_center=center / view.size)
 
     def set_card_anchor(self, x, y):
+        self.card_dragged = True
         self.card_anchor = (x, y)
 
     def hit(self, point):
@@ -370,7 +387,7 @@ class WhatIfSelection:
             if (not np.all((0 <= point) & (point <= self.renderer.size))
                     or not np.all((0 <= mm) & (mm <= now.board_size_mm))):
                 return
-            self.unit_id = press.uid
+            self._select_unit(press.uid)
             return self.api.set_unit_pose(press.uid, pose)
         if math.dist(point, press.point) > 4:
             return
@@ -397,7 +414,7 @@ class WhatIfSelection:
             self.done()
         else:
             self.cancel()
-        self.unit_id = uid
+        self._select_unit(uid)
         self.reposition(point)
 
     def _select_tool(self, tool):
@@ -417,7 +434,7 @@ class WhatIfSelection:
 
     def clear(self):
         self.done()
-        self.unit_id = None
+        self._select_unit(None)
 
     def escape(self):
         if self._press:
@@ -495,7 +512,7 @@ class WhatIfSelection:
 
     def data_key(self):
         return (self.scope, self.scene.query_revision, self.unit_id, self.target_id, self.tool, self.order,
-                self.dragging, self.anchor, self.card_anchor, self.cursor, self.move_preview.get("label"))
+                self.dragging, self.anchor, self.card_anchor, self.card_dragged, self.cursor, self.move_preview.get("label"))
 
     def data(self):
         unit = self.scene.units.get(self.unit_id, {})
@@ -519,7 +536,7 @@ class WhatIfSelection:
                     statusTags=tags, stats=stats, rulesSummary=", ".join(map(str, unit.get("special_rules") or ())),
                     tool=self.tool, order=self.order, facingArrows=self._arrows(),
                     anchorX=float(self.anchor[0]), anchorY=float(self.anchor[1]),
-                    cardX=self.card_anchor[0], cardY=self.card_anchor[1],
+                    cardX=self.card_anchor[0], cardY=self.card_anchor[1], cardDragged=self.card_dragged,
                     centerX=float(center[0]), centerY=float(center[1]), hasPosition=bool(unit),
                     canQuery=bool(unit), queryBlock="", query=query, caption=caption,
                     handleRadius=_clearance(self.renderer.polygons[self.unit_id])[1] if unit and self.tool == "select" else 0.,

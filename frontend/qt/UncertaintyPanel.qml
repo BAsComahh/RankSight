@@ -127,10 +127,13 @@ Rectangle {
                         }
                     }
                     HoverHandler { enabled: inspect.enabled; cursorShape: Qt.PointingHandCursor }
-                    ToolTip.visible: enabled && hovered
-                    ToolTip.delay: 450
-                    ToolTip.text: [card.row.unitId + (card.row.name ? " · " + card.row.name : ""),
-                                   card.row.statusText, card.row.details].filter(Boolean).join("\n")
+                    ConsoleToolTip {
+                        host: inspect
+                        showing: inspect.enabled && inspect.hovered
+                        delay: 450
+                        text: [card.row.unitId + (card.row.name ? " · " + card.row.name : ""),
+                               card.row.statusText, card.row.details].filter(Boolean).join("\n")
+                    }
                 }
 
                 AbstractButton {
@@ -145,9 +148,7 @@ Rectangle {
                     focusPolicy: Qt.TabFocus
                     readonly property bool highlighted: hovered || visualFocus
                     Accessible.name: "Remove " + card.row.unitId
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 450
-                    ToolTip.text: Accessible.name
+                    ConsoleToolTip { host: removeButton; showing: removeButton.hovered; delay: 450; text: removeButton.Accessible.name }
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     background: Rectangle {
                         radius: Theme.radiusSm

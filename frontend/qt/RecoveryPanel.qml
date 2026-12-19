@@ -173,7 +173,7 @@ Rectangle {
                             }
                             onClicked: flow.releaseRecovery(ghost.pressInfo)
                             onReleased: {
-                                ghost.Drag.drop()
+                                if (panel.visible) ghost.Drag.drop()
                                 flow.clearRecoveryHover()
                             }
                             onCanceled: flow.clearRecoveryHover()
@@ -190,9 +190,9 @@ Rectangle {
                             opacity: 0.88
                             border.color: row.sideColor
                             border.width: 1
-                            visible: pointer.drag.active
+                            visible: panel.visible && pointer.drag.active
                             property var pressInfo: ({})
-                            Drag.active: pointer.drag.active
+                            Drag.active: panel.visible && pointer.drag.active
                             Drag.keys: ["unit-recovery"]
                             Drag.hotSpot.x: pointer.grabX
                             Drag.hotSpot.y: pointer.grabY

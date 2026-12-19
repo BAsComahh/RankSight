@@ -100,6 +100,12 @@ class Workflows(QObject):
         return self._terrain_rows
 
     @property
+    def recovery_badge_id(self):
+        if self._data["kind"] != "recovery":
+            return ""
+        return self._data["reviewUnitId"] or self._data["targetUnitId"]
+
+    @property
     def selected_terrain_id(self):
         return self._selected_terrain_id
 

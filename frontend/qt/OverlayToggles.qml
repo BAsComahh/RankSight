@@ -22,6 +22,7 @@ Item {
 
     component LayerChip: Button {
         id: pill
+        hoverEnabled: true
         required property string iconKind
         property bool checkedState: true
         property string tooltipText: ""
@@ -30,9 +31,8 @@ Item {
         rightPadding: 7
         Accessible.checkable: true
         Accessible.checked: checkedState
-        ToolTip.visible: hovered && tooltipText.length > 0
-        ToolTip.text: tooltipText
-        ToolTip.delay: 420
+        Accessible.name: text || tooltipText
+        ConsoleToolTip { host: pill; showing: pill.hovered; text: pill.tooltipText; delay: 420 }
         background: Rectangle {
             radius: height / 2
             color: pill.checkedState ? (pill.hovered ? Theme.borderStrong : Theme.layerActive)

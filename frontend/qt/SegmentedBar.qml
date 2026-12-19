@@ -37,7 +37,7 @@ Rectangle {
                 readonly property color selectedFill: bar.sidePicker ? (sideA ? Theme.sideASoft : Theme.sideBSoft)
                                                       : bar.registration ? Theme.accent : Theme.bgElevated
                 readonly property color selectedInk: bar.sidePicker ? Theme.ink
-                                                     : bar.registration ? Theme.inkOnAccent : mode.ink
+                                                     : bar.registration ? Theme.inkOnAccent : modelData.key === "what_if" ? Theme.ink : mode.ink
 
                 objectName: bar.sidePicker ? "unitSide_" + modelData.key : ""
                 text: modelData.label

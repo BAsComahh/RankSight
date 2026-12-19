@@ -5,9 +5,21 @@ import QtQuick.Layouts
 
 ColumnLayout {
     id: controls
+    property bool sidebarOpen: true
+    signal sidebarRequested()
     required property var uiState
     required property QtObject capabilities
     property bool replayDetailsOpen: false
+    readonly property bool recalibrating: capabilities.recalibrate
+    onRecalibratingChanged: if (recalibrating) {
+        length.text = uiState.boardWidth
+        depth.text = uiState.boardDepth
+    }
+    onVisibleChanged: if (!visible) {
+        moreMenu.close()
+        offlineSpeed.popup.close()
+        offlineSlider.finishScrub()
+    }
     readonly property var replayInfo: (flow.state && flow.state.replayInfo) ? flow.state.replayInfo : ({})
     readonly property bool offlineScrubbing: offlineSlider.scrubbing
     readonly property bool offlineSpeedPopupOpen: offlineSpeed.popup.visible
@@ -81,7 +93,11 @@ ColumnLayout {
                         tooltipText: ui.console.selected
                                      ? ("View profile and edit rule attributes for " + ui.console.unitId)
                                      : "Select a unit on the board first"
-                        onClicked: (flow.state && flow.state.profileOpen) ? flow.closeProfile() : flow.open("profile")
+                        onClicked: {
+                            if (!flow.state.profileOpen) flow.open("profile")
+                            else if (!controls.sidebarOpen) controls.sidebarRequested()
+                            else flow.closeProfile()
+                        }
                     }
                     ConsoleButton {
                         text: "Recover units"
@@ -177,10 +193,15 @@ ColumnLayout {
                     Text {
                         visible: controls.capabilities.whatIf
                         text: controls.uiState.sandbox?.source || ""
+                        id: sandboxSource
+                        Accessible.name: text
                         HoverHandler { id: sourceHover }
-                        ToolTip.visible: sourceHover.hovered
-                        ToolTip.text: "Drag a tray to move it. Rotate with a corner handle. Hold Shift to snap to 15°. Changes stay in this sandbox."
-                        color: Theme.modeWhatIf
+                        ConsoleToolTip {
+                            host: sandboxSource
+                            showing: sourceHover.hovered
+                            text: "Drag a tray to move it. Rotate with a corner handle. Hold Shift to snap to 15°. Changes stay in this sandbox."
+                        }
+                        color: Theme.inkSecondary
                         font.pixelSize: Theme.textSm
                         font.weight: Font.DemiBold
                         height: 32
@@ -261,9 +282,9 @@ ColumnLayout {
                             Layout.minimumWidth: implicitWidth
                             color: Theme.modeReplay
                             HoverHandler { id: deltaHover }
-                            ToolTip.visible: deltaHover.hovered
-                            ToolTip.delay: 300
-                            ToolTip.text: summary
+                            id: deltaLabel
+                            Accessible.name: summary
+                            ConsoleToolTip { host: deltaLabel; showing: deltaHover.hovered; delay: 300; text: deltaLabel.summary }
                             font.family: Theme.fontMono
                             font.pixelSize: Theme.textSm
                             font.weight: Font.DemiBold
@@ -397,7 +418,6 @@ ColumnLayout {
                     RowLayout {
                         visible: controls.capabilities.recalibrate
                         spacing: 8
-                        onVisibleChanged: if (visible) { length.text = controls.uiState.boardWidth; depth.text = controls.uiState.boardDepth }
 
                         Rectangle {
                             implicitWidth: calCntTxt.implicitWidth + 14
@@ -418,6 +438,7 @@ ColumnLayout {
                         ConsoleTextField {
                             highlightOnHover: true
                             id: length
+                            objectName: "recalibrateLength"
                             text: controls.uiState.boardWidth
                             Layout.preferredWidth: 68
                             implicitHeight: 32
@@ -427,6 +448,7 @@ ColumnLayout {
                         ConsoleTextField {
                             highlightOnHover: true
                             id: depth
+                            objectName: "recalibrateDepth"
                             text: controls.uiState.boardDepth
                             Layout.preferredWidth: 68
                             implicitHeight: 32
@@ -465,14 +487,15 @@ ColumnLayout {
                 // Expandable technical telemetry toggle in Replay
                 Button {
                     id: detailsToggle
+                    hoverEnabled: true
                     visible: controls.capabilities.replay
                     implicitHeight: 32
                     leftPadding: 10
                     rightPadding: 10
                     onClicked: controls.replayDetailsOpen = !controls.replayDetailsOpen
-                    ToolTip.visible: hovered
-                    ToolTip.text: controls.replayDetailsOpen ? "Hide step timestamps and unavailable list"
-                                                             : "Show step timestamps, calibration and unavailable units"
+                    Accessible.name: controls.replayDetailsOpen ? "Hide step timestamps and unavailable list"
+                                                                : "Show step timestamps, calibration and unavailable units"
+                    ConsoleToolTip { host: detailsToggle; showing: detailsToggle.hovered; text: detailsToggle.Accessible.name }
                     background: Rectangle {
                         radius: Theme.radiusMd
                         color: controls.replayDetailsOpen ? Theme.modeReplaySoft
@@ -584,17 +607,20 @@ ColumnLayout {
                         focusPolicy: Qt.NoFocus
                         from: 0
                         to: controls.uiState.offlineDuration || 1
-                        onMoved: ui.seekOffline(value)
+                        function finishScrub() {
+                            if (!scrubbing) return
+                            const endValue = value
+                            scrubbing = false
+                            ui.finishOfflineScrub(endValue, resumeAfterScrub)
+                        }
+                        onMoved: if (visible) ui.seekOffline(value)
                         onPressedChanged: {
                             if (pressed) {
                                 resumeAfterScrub = controls.uiState.offlinePlaying
                                 scrubbing = true
                                 if (resumeAfterScrub)
                                     ui.pauseOfflinePlayback()
-                            } else if (scrubbing) {
-                                ui.finishOfflineScrub(value, resumeAfterScrub)
-                                scrubbing = false
-                            }
+                            } else finishScrub()
                         }
                         Binding {
                             target: offlineSlider
@@ -667,6 +693,7 @@ ColumnLayout {
                         }
 
                         onMoved: {
+                            if (!visible) return
                             const nextStep = Math.round(value)
                             replayTimelineRow.previewStep = nextStep
                             if (nextStep !== flow.state.step) {
@@ -747,10 +774,11 @@ ColumnLayout {
                             }
                         }
 
-                        ToolTip {
-                            visible: (sliderHover.hovered || replaySlider.pressed) && replayTimelineRow.stepCount > 0
+                        Accessible.name: "Replay step"
+                        ConsoleToolTip {
+                            host: replaySlider
+                            showing: (sliderHover.hovered || replaySlider.pressed) && replayTimelineRow.stepCount > 0
                             text: replayTimelineRow.formatStepTip(replaySlider.pressed ? Math.round(replaySlider.value) : replayTimelineRow.previewStep)
-                            y: -height - 8
                         }
                     }
                 }

@@ -5,6 +5,8 @@ import QtQuick.Layouts
 
 Item {
     id: hud
+    property bool sidebarOpen: true
+    signal sidebarRequested()
     property var terrainData: ({})
     property real centerX: 0.5
     property real centerY: 0.5
@@ -136,13 +138,22 @@ Item {
                 }
                 Button {
                     id: infoBtn
+                    hoverEnabled: true
                     objectName: "terrainHudInfoButton"
                     implicitWidth: infoLbl.implicitWidth + 14
                     implicitHeight: 22
-                    onClicked: flow.openTerrainInfo()
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Configure or delete this terrain in the sidebar"
-                    ToolTip.delay: 350
+                    onClicked: {
+                        if (hud.infoOpen && !hud.sidebarOpen) hud.sidebarRequested()
+                        else flow.openTerrainInfo()
+                    }
+                    Accessible.name: "Configure or delete this terrain in the sidebar"
+                    ConsoleToolTip {
+                        host: infoBtn
+                        showing: infoBtn.hovered
+                        text: infoBtn.Accessible.name
+                        delay: 350
+                        canvasStyle: true
+                    }
                     background: Rectangle {
                         radius: Theme.radiusSm
                         color: hud.infoOpen ? Theme.canvasSelectionSoft
@@ -228,13 +239,19 @@ Item {
                 }
                 Button {
                     id: dismissBtn
+                    hoverEnabled: true
                     objectName: "terrainHudClose"
                     implicitWidth: 20
                     implicitHeight: 20
                     onClicked: flow.clearTerrainSelection()
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Dismiss terrain card (Esc)"
-                    ToolTip.delay: 350
+                    Accessible.name: "Dismiss terrain card (Esc)"
+                    ConsoleToolTip {
+                        host: dismissBtn
+                        showing: dismissBtn.hovered
+                        text: dismissBtn.Accessible.name
+                        delay: 350
+                        canvasStyle: true
+                    }
                     background: Rectangle {
                         radius: Theme.radiusXs
                         color: dismissBtn.hovered ? Theme.canvasGlassHover : "transparent"

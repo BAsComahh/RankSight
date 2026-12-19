@@ -23,7 +23,18 @@ Canvas {
                 ctx.lineTo(points[i], points[i+1])
             ctx.stroke()
         }
-        if (kind === "sun") {
+        if (kind === "sidebar" || kind === "toolbar") {
+            ctx.strokeRect(1, 1.5, 12, 11)
+            if (kind === "sidebar") line(9, 2, 9, 12)
+            else line(1, 5, 13, 5)
+        } else if (kind === "recovery") {
+            line(1.5, 5, 1.5, 1.5, 5, 1.5)
+            line(9, 1.5, 12.5, 1.5, 12.5, 5)
+            line(1.5, 9, 1.5, 12.5, 5, 12.5)
+            line(9, 12.5, 12.5, 12.5, 12.5, 9)
+            line(4.5, 7, 9.5, 7)
+            line(7, 4.5, 7, 9.5)
+        } else if (kind === "sun") {
             ctx.beginPath()
             ctx.arc(7, 7, 2.7, 0, Math.PI * 2)
             ctx.stroke()

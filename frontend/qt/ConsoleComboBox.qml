@@ -4,6 +4,7 @@ import QtQuick.Controls
 
 ComboBox {
     id: control
+    onVisibleChanged: if (!visible && popup.visible) popup.close()
     property bool canvasStyle: false
     readonly property color focusInk: canvasStyle ? Theme.overlaySelection : Theme.selection
     readonly property color labelInk: canvasStyle ? Theme.canvasGlassInk : Theme.ink

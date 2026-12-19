@@ -9,7 +9,7 @@ from components.homography import transform_points
 from .board import (
     SELECTION_BGR, SIDE_A_BGR, SIDE_B_BGR,
     badge_dict, draw_dashed_poly, draw_corner_brackets,
-    draw_badge_leader, place_badges, unit_badge_label, unit_list_side,
+    place_badges, unit_badge_label, unit_list_side,
 )
 
 
@@ -241,10 +241,9 @@ def _replay_board(state, replay, preview_size, *, trays=True, labels=True):
     for box, entry, dist in placed:
         _, unit_box, label, dot, border_bgr, idx, is_active = entry
         unit_id = valid[idx][0]
-        draw_badge_leader(panel, box, unit_box, dist, border_bgr, draw_scale, replay=True)
         badges.append(badge_dict(
             box, width, height, label, dot, border_bgr,
-            kind="unit", unit_id=unit_id, name=unit_badge_label(state, unit_id), active=is_active,
+            kind="unit", unit_id=unit_id, unit_box=unit_box, name=unit_badge_label(state, unit_id), active=is_active,
         ))
     return panel, badges
 

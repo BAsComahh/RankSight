@@ -293,7 +293,7 @@ Rectangle {
                                             ghost.y = p.y - grabY
                                         }
                                         onReleased: {
-                                            ghost.Drag.drop()
+                                            if (panel.visible) ghost.Drag.drop()
                                             ui.clearHover()
                                         }
                                         onCanceled: ui.clearHover()
@@ -308,13 +308,13 @@ Rectangle {
                                         height: card.height
                                         radius: Theme.radiusSm
                                         z: 100
-                                        visible: pointer.drag.active
+                                        visible: panel.visible && pointer.drag.active
                                         color: Theme.canvasGlass
                                         border.color: sideColumn.sideColor
                                         border.width: 1
                                         property string typeId: card.modelData.id
                                         property string entryId: card.modelData.entryId || ""
-                                        Drag.active: pointer.drag.active
+                                        Drag.active: panel.visible && pointer.drag.active
                                         Drag.keys: ["unit-type"]
                                         Drag.hotSpot.x: pointer.grabX
                                         Drag.hotSpot.y: pointer.grabY

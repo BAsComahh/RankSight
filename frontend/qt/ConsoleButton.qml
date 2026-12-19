@@ -5,6 +5,7 @@ import QtQuick.Layouts
 
 Button {
     id: control
+    hoverEnabled: true
     property bool canvasStyle: false
     property bool primary: false
     property string variant: primary ? "primary" : "default"
@@ -13,7 +14,9 @@ Button {
     property string shortcut: ""
     property string tooltipText: ""
     property string iconKind: ""
+    readonly property bool disabledPrimary: variant === "primary" && !enabled
     readonly property color labelColor: {
+        if (disabledPrimary) return Theme.primaryDisabledText
         if (control.variant === "primary") return Theme.primaryInk
         if (control.variant === "danger") return Theme.dangerInk
         if (control.variant === "dangerSubtle") return Theme.dangerText
@@ -28,13 +31,19 @@ Button {
     scale: control.enabled && control.down ? 0.985 : 1.0
     Behavior on scale { NumberAnimation { duration: 70 } }
 
-    ToolTip.visible: control.hovered && control.tooltipText.length > 0
-    ToolTip.text: control.tooltipText
-    ToolTip.delay: 450
+    Accessible.name: text || tooltipText
+    ConsoleToolTip {
+        host: control
+        showing: control.hovered
+        text: control.tooltipText
+        delay: 450
+        canvasStyle: control.canvasStyle
+    }
 
     background: Rectangle {
         radius: control.cornerRadius
         color: {
+            if (control.disabledPrimary) return Theme.primaryDisabledBg
             if (control.variant === "primary") {
                 return control.hovered ? Theme.primaryHover : Theme.primaryBg
             }
@@ -62,6 +71,7 @@ Button {
         }
         border.width: control.visualFocus ? 2 : 1
         border.color: {
+            if (control.disabledPrimary) return Theme.primaryDisabledBorder
             if (control.visualFocus) return control.canvasStyle ? Theme.overlaySelection : Theme.selection
             if (control.variant === "primary") return control.hovered ? Theme.primaryHover : Theme.primaryBorder
             if (control.variant === "danger") return Theme.dangerHover
@@ -71,7 +81,7 @@ Button {
             if (control.active) return Theme.accentBorder
             return control.hovered ? Theme.borderStrong : Theme.border
         }
-        opacity: control.enabled ? 1 : 0.42
+        opacity: control.enabled || control.disabledPrimary ? 1 : 0.42
     }
 
     contentItem: RowLayout {
@@ -81,7 +91,7 @@ Button {
             Layout.alignment: Qt.AlignVCenter | (control.text.length > 0 ? Qt.AlignLeft : Qt.AlignHCenter)
             kind: control.iconKind
             ink: control.labelColor
-            opacity: control.enabled ? 1 : 0.42
+            opacity: control.enabled || control.disabledPrimary ? 1 : 0.42
         }
         Text {
             visible: control.text.length > 0
@@ -95,25 +105,25 @@ Button {
             verticalAlignment: Text.AlignVCenter
             Layout.fillWidth: true
             elide: Text.ElideRight
-            opacity: control.enabled ? 1 : 0.42
+            opacity: control.enabled || control.disabledPrimary ? 1 : 0.42
         }
         Rectangle {
             visible: control.shortcut.length > 0
             implicitWidth: keyLabel.implicitWidth + 10
             implicitHeight: 18
             radius: Theme.radiusXs
-            color: control.variant === "primary" ? Theme.primaryKeyBg
+            color: control.disabledPrimary ? Theme.keycapBg : control.variant === "primary" ? Theme.primaryKeyBg
                    : control.variant === "danger" ? Theme.dangerKeyBg : Theme.keycapBg
-            border.color: control.variant === "primary" ? Theme.primaryKeyBorder
+            border.color: control.disabledPrimary ? Theme.keycapBorder : control.variant === "primary" ? Theme.primaryKeyBorder
                           : control.variant === "danger" ? Theme.dangerKeyBorder : Theme.keycapBorder
-            opacity: control.enabled ? 1 : 0.42
+            opacity: control.enabled || control.disabledPrimary ? 1 : 0.42
             Text {
                 id: keyLabel
                 anchors.centerIn: parent
                 text: control.shortcut
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.textXs
-                color: control.variant === "primary" ? Theme.primaryInk
+                color: control.variant === "primary" ? control.labelColor
                        : control.variant === "danger" ? Theme.dangerInk : Theme.inkMuted
             }
         }

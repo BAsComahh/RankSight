@@ -33,6 +33,9 @@ Item {
         MouseArea {
             id: pointer
             anchors.fill: parent
+            property bool didDrag: false
+            onPressed: didDrag = false
+            drag.onActiveChanged: if (drag.active) didDrag = true
             drag.target: card
             drag.threshold: 4
             drag.minimumX: 8
@@ -41,6 +44,7 @@ Item {
             drag.maximumY: Math.max(8, card.parent.height - card.height * card.scale - 8)
             cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
             onReleased: {
+                if (!didDrag) return
                 const x = (card.x + card.width * card.scale * 0.5 - card.imageRect.x) / Math.max(1, card.imageRect.width)
                 const y = (card.y + card.height * card.scale * 0.5 - card.imageRect.y) / Math.max(1, card.imageRect.height)
                 card.moved(x, y)

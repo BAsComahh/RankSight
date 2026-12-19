@@ -5,6 +5,8 @@ import QtQuick.Layouts
 
 Item {
     id: hud
+    property bool sidebarOpen: true
+    signal sidebarRequested()
     required property var viewData
     property bool whatIf: false
     property bool offline: false
@@ -17,7 +19,7 @@ Item {
     readonly property real facingLift: (viewData.facingArrows || []).reduce((lift, arrow) =>
         Math.max(lift, imageRect.y + arrow.y * imageRect.height + facingSize / 2 - facingBottom), 0)
 
-    // Use the same lifted, clamped hit rectangles for both arrows and badge avoidance.
+    // Facing controls paint above passive badges and own the entire press.
     readonly property real facingSize: 38
     function facingBounds(arrow) {
         const x = Math.max(2, Math.min(imageRect.width - facingSize - 2, arrow.x * imageRect.width - facingSize / 2))
@@ -42,10 +44,23 @@ Item {
     readonly property bool menuLeft: whatIf && Boolean(viewData.menuLeft)
     readonly property real arcSign: menuLeft ? -1 : 1
     readonly property real arcRoom: menuLeft ? anchorPixelX : width - anchorPixelX
-    readonly property real menuScale: Math.max(0, Math.min(1, (width - 24) / menuWidth,
-        (height - 24) / (topExtent + bottomExtent), whatIf ? (arcRoom - 12) / rightExtent : 1))
+    readonly property real fitScale: Math.max(0, Math.min(1, (width - 24) / menuWidth,
+        (height - 24) / (topExtent + bottomExtent), whatIf ? (arcRoom - 12) / rightExtent : 1,
+        whatIf ? (width - 24) / (brief.width + rightExtent) : 1))
+    readonly property real menuScale: {
+        if (!autoSandbox || (menuLeft ? width - unitX : unitX) >= brief.width * fitScale + clearance + 8)
+            return fitScale
+        const room = Math.max(unitY, height - unitY) - clearance - 8
+        return Math.min(fitScale, Math.max(0.5, room / Math.max(1, brief.height)))
+    }
     readonly property real cx: {
-        if (whatIf) return anchorPixelX
+        if (whatIf) {
+            if (!stackSandbox) return anchorPixelX
+            // Move the arc away from the card, never across the handle disk.
+            const room = rightExtent * menuScale + 12
+            return menuLeft ? Math.min(anchorPixelX, Math.max(room, targetCardX - 4))
+                            : Math.max(anchorPixelX, Math.min(width - room, targetCardX + brief.width * menuScale + 4))
+        }
         const limit = width - rightExtent * menuScale - 12
         const x = Math.max(12, Math.min(limit, anchorPixelX))
         const edge = targetCardX + brief.width * menuScale + 4
@@ -56,20 +71,15 @@ Item {
     readonly property real homeCy: Math.max(topExtent * menuScale + 12,
         Math.min(height - bottomExtent * menuScale - 12, anchorPixelY))
 
-    // A compact sandbox may have no free card site beside the handle disk.
-    // Share vertical space on the same side of the disk as the original card.
-    readonly property bool stackSandbox: whatIf && viewData.tool === "select"
-        && targetCardX < cx + (menuLeft ? 0 : rightExtent * menuScale)
-        && targetCardX + brief.width * menuScale > cx - (menuLeft ? rightExtent * menuScale : 0)
-        && homeCardY < homeCy + bottomExtent * menuScale
-        && homeCardY + brief.height * menuScale > homeCy - topExtent * menuScale
-    readonly property bool cardAbove: homeCardY + brief.height * menuScale / 2 < anchorPixelY
-    readonly property real cy: {
-        if (!stackSandbox) return homeCy
-        const clearance = (brief.height + topExtent) * menuScale + 12
-        return cardAbove ? Math.max(homeCy, Math.min(clearance, height - bottomExtent * menuScale - 12))
-                         : Math.min(homeCy, Math.max(height - clearance, topExtent * menuScale + 12))
-    }
+    // Share a row whenever possible. Stack locally above/below the handles
+    // when the card does not fit between the unit and the near board edge.
+    readonly property real unitX: imageRect.x + viewData.centerX * imageRect.width
+    readonly property real unitY: imageRect.y + viewData.centerY * imageRect.height
+    readonly property real clearance: (viewData.handleRadius || 0) + 6
+    readonly property bool autoSandbox: whatIf && viewData.tool === "select" && !viewData.cardDragged
+    readonly property bool stackSandbox: autoSandbox
+        && (menuLeft ? width - unitX : unitX) < brief.width * menuScale + clearance + 8
+    readonly property real cy: homeCy
     onCyChanged: leader.requestPaint()
     onCxChanged: leader.requestPaint()
 
@@ -81,14 +91,36 @@ Item {
         cy - imageRect.y - topExtent * menuScale, rightExtent * menuScale, menuHeight * menuScale)
     readonly property real cardNormX: viewData.cardX !== undefined ? viewData.cardX : 0.35
     readonly property real cardNormY: viewData.cardY !== undefined ? viewData.cardY : 0.5
-    readonly property real targetCardX: Math.max(8, Math.min(Math.max(8, width - brief.width * menuScale - 8),
-        imageRect.x + cardNormX * imageRect.width - brief.width * menuScale * 0.5))
+    readonly property real targetCardX: {
+        const w = brief.width * menuScale
+        if (autoSandbox) {
+            // Keep the card on the side opposite the menu, including near a corner.
+            const x = stackSandbox ? (menuLeft ? unitX : unitX - w)
+                                   : (menuLeft ? unitX + clearance : unitX - clearance - w)
+            return Math.max(8, Math.min(width - w - 8, x))
+        }
+        return Math.max(8, Math.min(Math.max(8, width - brief.width * menuScale - 8),
+            imageRect.x + cardNormX * imageRect.width - brief.width * menuScale * 0.5))
+    }
     readonly property real homeCardY: Math.max(8, Math.min(Math.max(8, height - brief.height * menuScale - 8),
         imageRect.y + cardNormY * imageRect.height - brief.height * menuScale * 0.5))
 
     readonly property real targetCardY: {
-        if (stackSandbox) return cardAbove ? Math.max(8, cy - (topExtent + brief.height) * menuScale - 4)
-                                           : Math.min(height - brief.height * menuScale - 8, cy + bottomExtent * menuScale + 4)
+        if (autoSandbox && !stackSandbox) {
+            // A local horizontal site can use the solver's vertical offset,
+            // bounded so a busy board cannot pull the leader across the stage.
+            const h = brief.height * menuScale
+            return Math.max(8, Math.min(height - h - 8, Math.max(unitY - h, Math.min(unitY, homeCardY))))
+        }
+        if (stackSandbox) {
+            const h = brief.height * menuScale
+            const above = unitY - clearance - h, below = unitY + clearance
+            const preferAbove = homeCardY + h/2 < unitY
+            if (above >= 8 && (preferAbove || below + h > height - 8)) return above
+            if (below + h <= height - 8) return below
+            // At extreme sizes, minimize overlap on the roomier side.
+            return unitY > height/2 ? 8 : height - h - 8
+        }
         if (whatIf || viewData.tool !== "select" || targetCardX + brief.width * menuScale <= cx
                 || targetCardX >= cx + rightExtent * menuScale) return homeCardY
         const above = cy - (topExtent + brief.height) * menuScale - 4
@@ -416,14 +448,23 @@ Item {
                 Item { Layout.fillWidth: true }
                 Button {
                     id: quickEdit
+                    hoverEnabled: true
                     objectName: "hudInfoButton"
                     visible: !hud.offline && !hud.whatIf
                     implicitWidth: editLabel.implicitWidth + 14
                     implicitHeight: 23
-                    onClicked: flow.open("profile")
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Open unit details and attribute editor in sidebar"
-                    ToolTip.delay: 400
+                    onClicked: {
+                        if (flow.state.profileOpen && !hud.sidebarOpen) hud.sidebarRequested()
+                        else flow.open("profile")
+                    }
+                    Accessible.name: "Open unit details and attribute editor in sidebar"
+                    ConsoleToolTip {
+                        host: quickEdit
+                        showing: quickEdit.hovered
+                        text: quickEdit.Accessible.name
+                        delay: 400
+                        canvasStyle: true
+                    }
                     background: Rectangle {
                         radius: Theme.radiusSm
                         color: flow.state.profileOpen ? Theme.canvasSelectionSoft
@@ -552,6 +593,14 @@ Item {
                     color: Theme.canvasShadow
                 }
 
+                HoverHandler { id: disabledHover; blocking: false }
+                ConsoleToolTip {
+                    host: slot
+                    showing: disabledHover.hovered && !slot.isCorrect && !actionButton.enabled
+                    text: hud.viewData.queryBlock || "Unavailable for geometry queries"
+                    delay: 350
+                    canvasStyle: true
+                }
                 Button {
                     id: actionButton
                     objectName: "live_" + slot.modelData.tool
@@ -564,9 +613,7 @@ Item {
                     onClicked: slot.modelData.tool === "remove" ? ui.sandboxEdit("remove", hud.viewData.unitId)
                                : slot.isCorrect ? flow.open("correct") : ui.liveTool(slot.modelData.tool)
 
-                    ToolTip.visible: hovered && !slot.isCorrect && !enabled
-                    ToolTip.text: hud.viewData.queryBlock || "Unavailable for geometry queries"
-                    ToolTip.delay: 350
+                    Accessible.name: slot.modelData.label
 
                     background: Rectangle {
                         radius: height / 2
