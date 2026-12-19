@@ -87,6 +87,8 @@ class WhatIfRenderer:
             self.origin = (available - wh) // 2 + (margin_x, margin_top)
             x, y = self.origin
             w, h = wh
+            # Use the same continuous transform as mm_to_canvas, before raster rounding.
+            self.normalized_board_rect = tuple(map(float, np.r_[self.origin / size, dims * self.scale / size]))
             self.matrix = np.array([[self.scale, 0, x], [0, self.scale, y], [0, 0, 1]])
             self.background = np.full((*size[::-1], 3), (19, 14, 9), np.uint8)
             board = self.background[y:y+h, x:x+w]

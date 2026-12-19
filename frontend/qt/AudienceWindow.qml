@@ -157,6 +157,14 @@ Window {
                 }
             }
         }
+        Loader {
+            anchors.fill: parent
+            active: ui.audienceOpen && telestration.allowed && telestration.hasAnyStrokes
+            sourceComponent: TelestrationLayer {
+                objectName: "audienceTelestrationLayer"
+                interactive: false
+            }
+        }
     }
 
     Rectangle {

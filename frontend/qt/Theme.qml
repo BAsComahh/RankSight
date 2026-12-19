@@ -102,6 +102,19 @@ QtObject {
     readonly property color canvasGlassInkSecondary: "#c0d1de"
     readonly property color canvasGlassInkMuted: "#99b0c2"
     readonly property color canvasGlassDivider: "#4d92aec4"
+
+    // Fixed on-air ink and controls, independent of the operator theme.
+    readonly property color telestrationRed: "#ff424e"
+    readonly property color telestrationAmber: "#ffca36"
+    readonly property color telestrationCyan: "#42e7ff"
+    readonly property color telestrationWhite: "#ffffff"
+    readonly property color telestrationOutline: "#cd101620"
+    readonly property color telestrationDockBorder: "#8599afc2"
+    readonly property color telestrationSwatchBorder: "#eef5faff"
+    function inkColor(key) {
+        return key === "cyan" ? telestrationCyan : key === "amber" ? telestrationAmber
+             : key === "white" ? telestrationWhite : telestrationRed
+    }
     readonly property color canvasShadow: "#6604080c"
     readonly property color canvasRecovery: "#f9a8d4"
     readonly property color canvasDanger: "#ffa2aa"

@@ -59,6 +59,18 @@ Canvas {
         } else if (kind === "select") {
             line(2, 1.5, 12, 6, 7.5, 7.5, 6, 12, 2, 1.5)
             line(8, 8, 12, 12)
+        } else if (kind === "laser") {
+            line(1.5, 10, 6, 5.5, 8.5, 8, 4, 12.5, 1.5, 10)
+            line(7.5, 6.5, 10, 4)
+            line(8.5, 1.5, 9, 2)
+            line(12, 5, 12.5, 5.5)
+            ctx.beginPath()
+            ctx.arc(11.5, 2.5, 1.4, 0, 2 * Math.PI)
+            ctx.fill()
+        } else if (kind === "pen") {
+            line(1.5, 12.5, 2.5, 8.5, 9.5, 1.5, 12.5, 4.5, 5.5, 11.5, 1.5, 12.5)
+            line(7.5, 3.5, 10.5, 6.5)
+            line(2.5, 8.5, 5.5, 11.5)
         } else if (kind === "distance") {
             line(1.5, 4, 1.5, 10)
             line(12.5, 4, 12.5, 10)

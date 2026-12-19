@@ -5,6 +5,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Property, QObject, QUrl, Si
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonType
 from PySide6.QtQuickControls2 import QQuickStyle
+from shiboken6 import isValid
 
 from .bridge import MatchBridge
 
@@ -46,8 +47,9 @@ def destroy_window(engine, bridge):
     try:
         bridge.close()
     finally:
-        engine.deleteLater()
-        QCoreApplication.sendPostedEvents(engine, QEvent.DeferredDelete)
+        if isValid(engine):
+            engine.deleteLater()
+            QCoreApplication.sendPostedEvents(engine, QEvent.DeferredDelete)
 
 
 def create_window(app, match, *, visible=True, preview_width=960, open_audience=False):
@@ -64,6 +66,7 @@ def create_window(app, match, *, visible=True, preview_width=960, open_audience=
         context = engine.rootContext()
         context.setContextProperty("ui", bridge)
         context.setContextProperty("flow", bridge.flow)
+        context.setContextProperty("telestration", bridge.telestration)
         engine._appearance = Appearance()  # Keep it alive until QML has been destroyed.
         context.setContextProperty("appearance", engine._appearance)
         engine.setInitialProperties({"visible": visible, "width": max(820, preview_width + 340)})

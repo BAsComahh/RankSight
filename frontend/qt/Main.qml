@@ -717,7 +717,7 @@ ApplicationWindow {
 
                             HoverHandler {
                                 id: moveHover
-                                enabled: modes.live && ui.console.tool === "move"
+                                enabled: !telestration.drawing && modes.live && ui.console.tool === "move"
                                          && ui.console.query.status === "estimated"
                                 onPointChanged: if (hovered && enabled)
                                     ui.hoverMove(point.position.x / surface.scaleX, point.position.y / surface.scaleY)
@@ -765,7 +765,10 @@ ApplicationWindow {
                                     rectForRecovery = false
                                     skipNextClick = true
                                 }
-                                onPaintedAreaChanged: cancelRectangle()
+                                onPaintedAreaChanged: {
+                                    cancelRectangle()
+                                    telestration.cancelStroke()
+                                }
                                 Connections {
                                     target: window
                                     function onSidebarOpenChanged() { boardPointer.cancelRectangle() }
@@ -779,7 +782,7 @@ ApplicationWindow {
                                 readonly property real dragY: Math.max(0, Math.min(height, mouseY))
                                 anchors.fill: parent
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                enabled: board.status === Image.Ready && !modes.debug
+                                enabled: !telestration.drawing && board.status === Image.Ready && !modes.debug
                                          && (modes.playbackStage || !s.locked || modes.table)
                                 cursorShape: modes.whatIf ? (ui.console.dragging ? Qt.ClosedHandCursor
                                              : ui.console.cursor === "rotate" ? Qt.CrossCursor
@@ -916,6 +919,7 @@ ApplicationWindow {
                             BoardBadges {
                                 id: boardBadges
                                 objectName: "boardBadges"
+                                suppressHover: telestration.drawing
                                 hud: unitHud
                                 readoutBounds: distanceReadout.bounds
                                 anchors.fill: parent
@@ -927,6 +931,14 @@ ApplicationWindow {
                                 targetUnitId: (modes.live || modes.whatIf) ? (ui.console.targetId || "") : ""
                                 selectedTerrainId: modes.registration ? (flow.state.selectedTerrainId || "") : ""
                             }
+                        }
+
+                        TelestrationLayer {
+                            objectName: "telestrationLayer"
+                            anchors.fill: surface
+                            interactive: true
+                            visible: telestration.allowed && (telestration.drawing || telestration.hasAnyStrokes)
+                            z: telestration.drawing ? 3.5 : 1.5
                         }
 
                         TerrainHud {
@@ -948,11 +960,15 @@ ApplicationWindow {
 
                         UnitHud {
                             id: unitHud
+                            interactive: !telestration.drawing
                             sidebarOpen: window.sidebarOpen
                             onSidebarRequested: window.showSidebar()
                             offline: s.offline
                             whatIf: modes.whatIf
                             facingBottom: liveConsole.visible ? liveConsole.y - 4 : height
+                            facingAvoidRect: telestrationDock.visible
+                                ? Qt.rect(telestrationDock.x, telestrationDock.y, telestrationDock.width, telestrationDock.height)
+                                : Qt.rect(0, 0, 0, 0)
                             canRecover: s.canRecover
                             anchors.left: parent.left
                             anchors.top: parent.top
@@ -991,6 +1007,16 @@ ApplicationWindow {
                             anchors.bottomMargin: 10
                             z: 6
                             viewData: ui.console
+                        }
+
+                        TelestrationDock {
+                            id: telestrationDock
+                            objectName: "telestrationDock"
+                            visible: telestration.allowed
+                            x: 12
+                            y: (liveConsole.visible ? liveConsole.y - 8 : stageBox.height - 10) - height
+                            maximumWidth: stageBox.width - stageBox.sideReserve - 24
+                            z: 7
                         }
 
                         // Subtle shadow under docked Live right panel
@@ -1531,9 +1557,17 @@ ApplicationWindow {
     }
     ModalDialog {
         id: resetDialog
+        closePolicy: telestration.drawing ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
         anchors.centerIn: parent
         title: "Start a new registration?"
         Label {
+            // The modal overlay blocks window shortcuts while this dialog is open.
+            Shortcut {
+                sequence: "Escape"
+                autoRepeat: false
+                enabled: resetDialog.visible && telestration.drawing
+                onActivated: telestration.exitDrawing()
+            }
             text: "Current drafts will be cleared. Saved references are kept."
             color: Theme.inkSecondary
             font.pixelSize: Theme.textSm
@@ -1629,8 +1663,13 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Undo]; enabled: modes.recoveryQuad && modes.keys; onActivated: flow.undoRecoveryVertex() }
     Shortcut {
         sequence: "Escape"
-        enabled: modes.playbackStage && modes.keys && !liveConsole.detailsOpen
+        enabled: !resetDialog.visible && (telestration.drawing || (modes.playbackStage && modes.keys && !liveConsole.detailsOpen))
+        autoRepeat: false
         onActivated: {
+            if (telestration.drawing) {
+                telestration.exitDrawing()
+                return
+            }
             if (modes.whatIf)
                 ui.escapeLive()
             else if (flow.state.profileOpen)

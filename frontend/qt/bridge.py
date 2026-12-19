@@ -16,6 +16,7 @@ from frontend.shared.layers import clear_targets, focus_units
 from .board import BoardImages, BoardRenderer, clamped_rectangle
 from .live import HUD_MENU, LiveSelection, MOVE_ORDERS
 from .match_clock import MatchClock
+from .telestration import TelestrationState
 from .workflows import Workflows
 from .what_if_view import WhatIfSelection
 
@@ -156,9 +157,14 @@ class MatchBridge(QObject):
         self.clock = MatchClock(match, self._after_tick, self._shutdown_display, self)
         self.timer = self.clock.timer
         self.flow = Workflows(match, self.live, host=self, parent=self)
+        self._telestration = TelestrationState(self)
         self.detectCorners()
         self._publish()
         self.timer.start()
+
+    @Property(QObject, constant=True)
+    def telestration(self):
+        return self._telestration
 
     @Property(str, constant=True)
     def obstacleHeight(self):
@@ -356,9 +362,26 @@ class MatchBridge(QObject):
                 pending.append(self.movePreviewChanged)
         else:
             self._sync_move_preview(pending)
+        self._sync_telestration(state, flow_kind)
         for signal in pending:
             signal.emit()
         self.changed.emit()
+
+    def _sync_telestration(self, state, kind):
+        flow = self.flow.state
+        allowed = (state.stage == "playback" and kind in ("live", "replay", "what_if")
+                   and not flow["profileOpen"])
+        step = None
+        if kind == "replay":
+            replay = self.match.replay
+            # Refresh can retain a visible event while its ordinal changes.
+            allowed = allowed and replay.scene is not None
+            if replay.steps:
+                step = 0 if replay.selected == 0 else replay.steps[replay.selected]["event_id"]
+        session = state.what_if.session_id if kind == "what_if" else None
+        key = self.offline, state.source_ref.generation, kind, step, session
+        rect = self.sandbox.renderer.normalized_board_rect if self.sandbox else (0., 0., 1., 1.)
+        self.telestration.sync_context(key, allowed, rect)
 
     def _stage_catalog(self, state, pending):
         if state.units.types is not self._catalog_types or state.units.registration_entries != self._catalog_entries:
@@ -1260,7 +1283,8 @@ class MatchBridge(QObject):
         elif action == "undo":
             self.refresh_view(api.undo())
         elif action == "reset":
-            self.refresh_view(api.reset_sandbox())
+            if self.refresh_view(api.reset_sandbox()):
+                self.telestration.reset()
 
     @Slot()
     def chooseSandboxFacing(self):
@@ -1378,12 +1402,16 @@ class MatchBridge(QObject):
     @Slot(float)
     def seekOffline(self, seconds):
         if self._can_control_offline():
-            self.refresh_view(self.match.seek(seconds))
+            self.finishOfflineScrub(seconds, False)
 
     @Slot()
     def toggleOfflinePlayback(self):
         if self._can_control_offline():
-            self.refresh_view(self.match.toggle_playback())
+            before = self.match.offline_position
+            receipt = self.match.toggle_playback()
+            if receipt.status == "accepted" and self.match.offline_position < before:
+                self.telestration.reset()
+            self.refresh_view(receipt)
 
     @Slot()
     def pauseOfflinePlayback(self):
@@ -1394,8 +1422,10 @@ class MatchBridge(QObject):
     def finishOfflineScrub(self, seconds, resume):
         if self._can_control_offline():
             receipt = self.match.seek(seconds)
-            if resume and receipt.status == "accepted":
-                receipt = self.match.play(restart_at_end=False)
+            if receipt.status == "accepted":
+                self.telestration.reset()
+                if resume:
+                    receipt = self.match.play(restart_at_end=False)
             self.refresh_view(receipt)
 
     @Slot(float)
@@ -1406,7 +1436,10 @@ class MatchBridge(QObject):
     @Slot(float)
     def stepOffline(self, seconds):
         if self._can_control_offline():
-            self.refresh_view(self.match.step(seconds))
+            receipt = self.match.step(seconds)
+            if receipt.status == "accepted":
+                self.telestration.reset()
+            self.refresh_view(receipt)
 
     @Slot(str, bool)
     def setOverlay(self, overlay, enabled):
@@ -1451,6 +1484,7 @@ class MatchBridge(QObject):
 
     @Slot()
     def close(self):
+        self.telestration.close()
         self.setAudienceOpen(False)
         self.clock.close()
 

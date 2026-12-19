@@ -6,6 +6,8 @@ Item {
     id: badgeLayer
     // Badge glass and BGR side dots are fixed in both operator themes.
     property bool readOnly: false
+    property bool suppressHover: false
+    readonly property bool hoverEnabled: !readOnly && !suppressHover
     property var badges: []
     property Item hud: null
     property string selectedUnitId: ""
@@ -150,7 +152,7 @@ Item {
             readonly property bool isTerrain: modelData.kind === "terrain"
             readonly property bool isUnit: modelData.kind === "unit"
             readonly property bool named: isUnit || modelData.kind === "retained_tray"
-            readonly property bool hovered: !badgeLayer.readOnly && (hover.hovered || compactHover.hovered)
+            readonly property bool hovered: badgeLayer.hoverEnabled && (hover.hovered || compactHover.hovered)
             readonly property bool expanded: named && (hovered || isDropHover || isSelected || isTarget)
             readonly property string displayText: expanded && modelData.fullText ? modelData.fullText : modelData.text
             objectName: "badge_" + (modelData.unitId || modelData.objectId)
@@ -158,7 +160,7 @@ Item {
             // Keep dim lettering legible over snow with an independent ink/halo pair.
             readonly property real badgeOpacity: isDropHover ? 1 : (modelData.opacity ?? 1)
             readonly property bool dimmed: badgeOpacity < 1
-            HoverHandler { id: hover; blocking: false; enabled: !badgeLayer.readOnly && pill.named }
+            HoverHandler { id: hover; blocking: false; enabled: badgeLayer.hoverEnabled && pill.named }
             readonly property bool isDropHover: !badgeLayer.readOnly && isUnit && badgeLayer.hoverObjectId > 0 && modelData.objectId === badgeLayer.hoverObjectId
             readonly property bool isSelected: isTerrain
                 ? (Boolean(modelData.active) || (badgeLayer.selectedTerrainId.length > 0 && modelData.unitId === badgeLayer.selectedTerrainId))
@@ -191,7 +193,7 @@ Item {
                 readonly property point origin: visible ? pill.place(width) : Qt.point(0, 0)
                 x: origin.x - pill.x
                 y: origin.y - pill.y
-                HoverHandler { id: compactHover; blocking: false; enabled: !badgeLayer.readOnly }
+                HoverHandler { id: compactHover; blocking: false; enabled: badgeLayer.hoverEnabled }
             }
             readonly property point location: place(width)
             x: location.x

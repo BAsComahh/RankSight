@@ -203,7 +203,7 @@ Rectangle {
         margins: 8
         padding: 12
         focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        closePolicy: telestration.drawing ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         onOpened: {
             detailScroll.contentItem.contentY = 0
             explanation.forceActiveFocus()

@@ -104,6 +104,12 @@ Live 和 What-if 选中单位及 Distance 双端保持全亮。LOS 纳入观察�
 
 `AudienceWindow.qml` 在注册时只播原图，之后跟随 Live／Replay／What-if 或 Timeline／History。回放显示紫色步骤角标，推演显示品红角标。维护期间只显示已提交的拉正棋盘，Debug 随源暂停。观众看不到 Masks、候选、草稿和操作控件。`UnitBriefCard.qml` 在两窗共用，观众端关闭 Info 与拖动，保留 Select 和未完成 Distance 的信息卡及引线。详见[展示边界](../../docs/frontend/audience-window-design.md)。
 
+### 解说画笔与激光笔
+
+Live、Replay、What-if 和离线 Timeline／History 左下角的 `TelestrationDock.qml` 仅供操作端使用。点 Pen 直接画红线，再点选红、琥珀、青、白。Laser 在最后松手 2.5 秒后用 0.8 秒整批淡出。Undo 撤回上一笔画笔，Clear 清空两层并保留工具。右键或第一次 Esc 退回指针，Ctrl+Z 仍用于原工作流。
+
+`telestration.py` 由桥持有，管理可用性、临时笔迹和计时。`TelestrationLayer.qml` 在两窗各用两张 Canvas，画笔和激光独立更新。操作端标注层在指针态为舞台 z=1.5，绘制态为 3.5，工具条为 7。观众只看笔迹。切换模式或回放事件、离线显式跳转、整盘还原和进入维护时清空。连续播放、布局变化和观众重开保留笔迹。详见[解说标注设计](../../docs/frontend/telestration-design.md)。
+
 ### 窗口与发布边界
 
 `frontend.qt.window.create_window(qgui_app, match, visible=True, preview_width=960, open_audience=False)` 接管传入的比赛应用并返回 `(engine, bridge)`。调用方保留两者，退出时用 `destroy_window(engine, bridge)` 先停表，再在上下文对象仍有效时销毁 QML。`visible=False` 时两个窗口都不显示。加载失败也释放应用。窗口关闭、`aboutToQuit` 与调用方可以重复调用 `bridge.close()`。

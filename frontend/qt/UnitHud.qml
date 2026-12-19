@@ -5,6 +5,8 @@ import QtQuick.Layouts
 
 Item {
     id: hud
+    property bool interactive: true
+    enabled: interactive
     property bool sidebarOpen: true
     signal sidebarRequested()
     required property var viewData
@@ -14,10 +16,30 @@ Item {
     property rect imageRect: Qt.rect(0, 0, width, height)
     visible: viewData.selected
 
-    // Shift the four buttons together to preserve their spacing near the floating console.
+    // Shift the four buttons together to preserve their spacing near the floating console and dock.
     property real facingBottom: height
-    readonly property real facingLift: (viewData.facingArrows || []).reduce((lift, arrow) =>
-        Math.max(lift, imageRect.y + arrow.y * imageRect.height + facingSize / 2 - facingBottom), 0)
+    property rect facingAvoidRect: Qt.rect(0, 0, 0, 0)
+    readonly property real facingLift: {
+        const arrows = viewData.facingArrows || []
+        let lift = 0
+        let minY = imageRect.height
+        for (let i = 0; i < arrows.length; ++i) {
+            const arrow = arrows[i]
+            const lx = Math.max(2, Math.min(imageRect.width - facingSize - 2, arrow.x * imageRect.width - facingSize / 2))
+            const ly = Math.max(2, Math.min(imageRect.height - facingSize - 2, arrow.y * imageRect.height - facingSize / 2))
+            const sx = imageRect.x + lx
+            const sy = imageRect.y + ly
+            minY = Math.min(minY, ly)
+            let limit = facingBottom
+            if (facingAvoidRect.width > 0 && facingAvoidRect.height > 0
+                    && sx + facingSize > facingAvoidRect.x - 4
+                    && sx < facingAvoidRect.x + facingAvoidRect.width + 4) {
+                limit = Math.min(limit, facingAvoidRect.y - 4)
+            }
+            lift = Math.max(lift, sy + facingSize - limit)
+        }
+        return Math.min(lift, Math.max(0, minY - 2))
+    }
 
     // Facing controls paint above passive badges and own the entire press.
     readonly property real facingSize: 38
