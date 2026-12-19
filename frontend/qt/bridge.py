@@ -1318,9 +1318,10 @@ class MatchBridge(QObject):
         if self.sandbox:
             self.refresh_view(self.sandbox.set_facing(token))
             return
-        if self.flow.kind(state) == "live" and self.live.set_facing(token, state):
+        if self.flow.kind(state) == "live":
+            accepted = self.live.set_facing(token, state)
             self.refresh_view()
-            if not state.playing:
+            if accepted and not state.playing:
                 self.advance()
 
     @Slot(str)
@@ -1373,6 +1374,16 @@ class MatchBridge(QObject):
                 self.refresh_view(self.sandbox.set_order(order))
                 return
             self.live.set_order(order, self.match.snapshot())
+            self.refresh_view()
+
+    @Slot()
+    def refreshQuery(self):
+        if self.closed or self.offline or self.sandbox:
+            return
+        state = self.match.snapshot()
+        if (state.stage == "playback" and self.flow.kind(state) == "live"
+                and self.live.tool in ("move", "los", "distance")):
+            self.live.refresh(state)
             self.refresh_view()
 
     @Slot()

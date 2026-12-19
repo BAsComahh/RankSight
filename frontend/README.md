@@ -39,7 +39,7 @@ conda run --no-capture-output -n RankSight python -m frontend.qt inputs/Ja5-2RIO
 
 Qt 的竖排信息卡和右半环沿用[设计截图](../docs/ui-archive/unit-info-reference.png)，边缘通过整体限位／缩放保持格式。Distance 数值直接标在测量连线上。Distance、LOS 和 Move 使用底部单行控制栏，悬停预览结果，点 `Details` 滚动查看并复制完整明细，按 Esc 先关闭明细。LOS 和 Move 期间隐藏信息卡和引线，保留四个正面箭头。Move 的命令菜单向上展开，悬停占地区域查看落点和转向路径。
 
-Live Move 在派发前读取 [MOVE_PARAMETERS](../application/config.py)，同一份快照参与请求与场景缓存判等并传给工作线程。默认按 12.7 mm 站距、7.5° 基础角、突变处 3.75° 采样，Advance 按位置和角度分格轮询一轮。配置改变会使旧结果失效。工作线程打包只读 `SpanBatch`，发布和前端读取复用同一批数组，悬停只展开选中路径。详见[规则接口与采样限制](../components/game_rules/README.md#movement-preview)。
+Live Move 在派发前读取 [MOVE_PARAMETERS](../application/config.py)，将参数快照传给工作线程，按参数名、类型和值检查请求是否仍有效。默认按 12.7 mm 站距、7.5° 基础角、突变处 3.75° 采样，Advance 按位置和角度分格轮询一轮。配置改变会使旧结果失效。工作线程打包只读 `SpanBatch`，发布和前端读取复用同一批数组，悬停只展开选中路径。详见[规则接口与采样限制](../components/game_rules/README.md#movement-preview)。
 
 Qt 的 `MatchClock` 在窗口线程驱动一次比赛更新，`MatchBridge` 负责注册输入和分层发布，`Workflows` 负责辅助流程命令和编辑草稿。视频、静态叠加、交互绘图与时间提示可独立刷新，播放时保持控件、单位列表与未提交字段稳定。回放使用冻结场景，比赛源仍由应用推进。离线查看器有独立的只读时间轴。调用接口与模块职责见 [Qt 窗口与发布边界](qt/README.md#窗口与发布边界)。
 
@@ -247,7 +247,7 @@ EdgeTAM 失败实例先进入内部 Missing；`recovery_phase=queued/searching` 
 
 单位半环提供 Distance、LOS、Move。Distance 在线上显示读数，LOS 和 Move 在 40 px 底栏显示摘要。Move 先选临时正面，切换命令保留方向，切换单位重选方向。青色表示已采到路径的终点占地，场景不完整时改用琥珀色虚线。具体交互见 [Qt 客户端](qt/README.md)。
 
-选择规则查询时画面继续播放，选中的实例随最新有效观测重新计算；一次查询中的托盘和规则输入仍取自同帧场景。结果显示 `Observed` 源时间与年龄，正在等待新结果时标为 `Updating`，过期几何图层暂不叠加。Space／Q 清除工具并回到最新实况，不解除注册锁。规则计算使用独立后台线程并合并待算观测，旧代次结果不能覆盖已清除或换标定后的结果。Move 将每个合法落地区间的托盘占地合并显示。悬停可预览目的托盘、正面和转向路径。未着色区域仍可能存在漏采的路径。
+按 2026-12-19 用户决定，Live LOS 与 Move 在选正面时、Distance 在选第二个单位时固定规则场景。底栏的 `@时间` 表示托盘观测时间。播放和追踪继续，换正面或移动命令沿用原场景。点 `Refresh` 或重选同一测距目标可更新快照。刷新被拒绝时保留原结果，悬停可读完整原因。Space／Q 清除工具，注册保持锁定。规则计算使用独立后台线程，已清除或换标定的查询不会接纳迟到结果。Move 将每个合法落地区间的托盘占地合并显示。悬停可预览目的托盘、正面和转向路径。未着色区域仍可能存在漏采的路径。
 
 Qt 规则资料和地形表单打开时，源播放、追踪与历史继续。编辑提交通过应用命令校验所属会话及标定版本。
 

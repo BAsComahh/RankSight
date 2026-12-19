@@ -9,6 +9,7 @@ from components.registration.rule_state import inverse_projection
 
 
 _HALO = (18, 26, 34)
+_DISTANCE = (255, 224, 72)
 _GREEN = (125, 230, 77)
 _AMBER = (73, 191, 255)
 _TRAY_COLORS = {
@@ -50,41 +51,6 @@ def clear_targets(result):
     return frozenset(t["unit_id"] for t in result["targets"] if t["status"] == "clear")
 
 
-def _tape_marks(line_mm, project, screen_scale):
-    """Project physical half-inch stations before rounding, including both contacts."""
-    start, end = np.asarray(line_mm, dtype=float)
-    length = np.linalg.norm(end - start)
-    if length < 1e-8:
-        return []
-    offsets = np.r_[0., np.arange(12.7, length - 1e-8, 12.7), length]
-    points = project(start + offsets[:, None] * ((end - start) / length))
-    delta = points[-1] - points[0]
-    pixels = np.linalg.norm(delta)
-    if pixels < 1e-8:
-        return []
-    normal = np.array([-delta[1], delta[0]]) / (pixels * screen_scale)
-    spacing = np.linalg.norm(np.diff(points, axis=0), axis=1) * screen_scale
-    density = spacing * 25.4 / np.diff(offsets)
-    marks = []
-    last = points[0]
-    for i, center in enumerate(points):
-        cap = i in (0, len(points) - 1)
-        if not cap:
-            # Account for a partial last interval and local perspective.
-            ppi = min(density[i-1], density[i]) + 1e-8
-            # Steps count half-inch stations. Below 2 px/in use multiples of 5 in.
-            step = (1 if ppi >= 8 else 2 if ppi >= 4 else 4 if ppi >= 2
-                    else 10 * int(np.ceil(4 / (5 * ppi))))
-            if i % step or np.linalg.norm(center - last) * screen_scale < 4 - 1e-8:
-                continue
-            if np.linalg.norm(points[-1] - center) * screen_scale < 4 - 1e-8:
-                continue
-        last = center
-        arm = normal * (8 if cap else 3 if i % 2 else 5)
-        marks.append((np.stack((center - arm, center + arm)), cap))
-    return marks
-
-
 class _Overlay:
     def __init__(self, shape, project, screen_scale=1.):
         self.bgra = np.zeros((*shape, 4), np.uint8)
@@ -95,18 +61,20 @@ class _Overlay:
         return np.rint(self.project_float(points)).astype(np.int32)
 
     def tape(self, line_mm):
-        marks = _tape_marks(line_mm, self.project_float, self.screen_scale)
-        if not marks:
-            self.dot(self.project(line_mm)[0], _HALO, 4)
-            self.dot(self.project(line_mm)[0], (235, 248, 255), 2)
+        pts_f = self.project_float(line_mm)
+        pts = self.project(line_mm)
+        halo_r = max(3, round(6 / self.screen_scale))
+        core_r = max(2, round(4 / self.screen_scale))
+        if np.linalg.norm(pts_f[1] - pts_f[0]) < 1e-8:
+            self.dot(pts[0], _HALO, halo_r, 235)
+            self.dot(pts[0], _DISTANCE, core_r, 255)
             return
-        strokes = [(self.project(line_mm), 2)]
-        strokes.extend((np.rint(points).astype(np.int32), 2 if cap else 1) for points, cap in marks)
-        # Draw every halo first so cross strokes never cut the spine.
-        for halo in (True, False):
-            for points, width in strokes:
-                thickness = max(1, round((width + 2 * halo) / self.screen_scale))
-                self.line(points, _HALO if halo else (235, 248, 255), 235 if halo else 255, thickness)
+        halo_w = max(3, round(7 / self.screen_scale))
+        core_w = max(2, round(3 / self.screen_scale))
+        for color, alpha, width, radius in ((_HALO, 235, halo_w, halo_r), (_DISTANCE, 255, core_w, core_r)):
+            self.line(pts, color, alpha, width)
+            for point in pts:
+                self.dot(point, color, radius, alpha)
 
     def _paint(self, points, pad, color, alpha, draw):
         x, y, width, height = cv2.boundingRect(points)

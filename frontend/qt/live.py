@@ -164,7 +164,7 @@ class LiveSelection:
         self._pressed_token = None
         self.anchor = (0.5, 0.5)
         self.card_anchor = (0.35, 0.5)
-        self.note = ""
+        self.note = self.refresh_note = ""
         self._move_index = None
         self._generation = None
         self._center_key = None
@@ -202,7 +202,7 @@ class LiveSelection:
 
     def clear(self):
         self.unit_id = self.target_id = None
-        self.tool, self.note = "select", ""
+        self.tool, self.note, self.refresh_note = "select", "", ""
         self.card_anchor = (0.35, 0.5)
         self._clear_facing()
         self.match.geometry.clear()
@@ -400,9 +400,18 @@ class LiveSelection:
             self._generation = state.source_ref.generation
         if self.unit_id is not None and (self.unit_id not in state.units.units or unit_removed(state, self.unit_id)):
             self.clear()
-        if self.tool == "move" and self.facing is not None and self._move_observation(state) is None:
-            # An external rule edit or calibration change retired the previous query.
-            self._clear_facing()
+        offline = getattr(self.match, "offline", False)
+        if self.target_id is not None and (self.target_id not in state.units.units or unit_removed(state, self.target_id)):
+            self.target_id = None
+            self.note = self.refresh_note = ""
+            self.match.geometry.clear()
+        if not offline and self._pinned_observation(state) is None:
+            # Rule edits and recalibration retire the query. Wait for an explicit new selection.
+            self.refresh_note = ""
+            if self.tool in ("move", "los") and self.facing is not None:
+                self._clear_facing()
+            elif self.tool == "distance" and self.target_id is not None and not self.note:
+                self.target_id = None
         if self.tool in ("los", "move"):
             unavailable = self.unavailable(state, self.unit_id)
             if unavailable and (self.facing is not None or self._arrow_tokens):
@@ -410,11 +419,7 @@ class LiveSelection:
                 self.match.geometry.clear()
             if self.facing is None:
                 self.note = unavailable
-        if self.target_id is not None and (self.target_id not in state.units.units or unit_removed(state, self.target_id)):
-            self.target_id = None
-            self.note = ""
-            self.match.geometry.clear()
-        elif (self.tool == "distance" and self.target_id is not None and self.note
+        elif (offline and self.tool == "distance" and self.target_id is not None and self.note
               and not self.unavailable(state, self.unit_id) and not self.unavailable(state, self.target_id)):
             self.request(state)
 
@@ -461,20 +466,28 @@ class LiveSelection:
                 return current_id(obj, unit_id)
         return None
 
-    def _move_observation(self, state):
-        if self.tool == "move":
-            pin = self.match.geometry.pinned_move
-            if (pin is not None and pin["unit_id"] == self.unit_id and
-                    pin["scope"] == (state.source_ref.generation, state.board.calibration_version)):
-                return pin
+    def _pinned_observation(self, state):
+        if getattr(self.match, "offline", False) or self.tool not in ("move", "los", "distance"):
+            return None
+        pin = self.match.geometry.pinned_observation
+        ids = (self.unit_id, self.target_id) if self.tool == "distance" else (self.unit_id,)
+        if (pin is not None and pin["scope"] == (state.source_ref.generation, state.board.calibration_version)
+                and pin["family"] == self.tool and pin["unit_ids"] == ids):
+            return pin
         return None
 
-    def unavailable(self, state, unit_id):
-        obj = self.object_id(state, unit_id)
-        if obj is None or unit_id not in state.units.units or unit_removed(state, unit_id):
+    def _can_refresh(self, state):
+        return state.stage == "playback" and state.mode == "live" and self._pinned_observation(state) is not None
+
+    def unavailable(self, state, unit_id, *, ignore_pin=False):
+        if unit_id not in state.units.units or unit_removed(state, unit_id):
             return "Select a registered unit."
-        if unit_id == self.unit_id and self._move_observation(state) is not None:
+        pin = None if ignore_pin else self._pinned_observation(state)
+        if pin is not None and unit_id in pin["unit_ids"]:
             return ""
+        obj = self.object_id(state, unit_id)
+        if obj is None:
+            return "Select a registered unit."
         prediction = state.current.prediction or {}
         tracking = state.tracking.get(unit_id)
         if tracking is not None and tracking.active and tracking.recovery_update_error:
@@ -491,6 +504,7 @@ class LiveSelection:
         return ""
 
     def click(self, state, x, y, positive=True, *, hit_units=None):
+        self.refresh_note = ""
         if state.stage != "playback":
             return
         if not positive:
@@ -501,6 +515,9 @@ class LiveSelection:
             self.clear()
             return
         if self.tool == "distance":
+            if unit_id == self.target_id and self._pinned_observation(state) is not None:
+                self.refresh(state)
+                return
             self.target_id = unit_id if unit_id != self.unit_id else None
             self.request(state)
             return
@@ -508,6 +525,7 @@ class LiveSelection:
         self._select(unit_id, state, (x / width, y / height))
 
     def _select(self, unit_id, state, anchor):
+        self.refresh_note = ""
         if self.tool in ("los", "move") and self.unit_id == unit_id:
             return
         if self.tool not in ("los", "move"):
@@ -525,6 +543,7 @@ class LiveSelection:
         self._select(unit_id, state, tuple(center) if center is not None else (0.5, 0.5))
 
     def set_tool(self, tool, state):
+        self.refresh_note = ""
         if state.stage != "playback" or tool not in ("distance", "los", "move"):
             return
         if tool == "move":
@@ -534,36 +553,45 @@ class LiveSelection:
         self.request(state)
 
     def set_order(self, order, state):
+        self.refresh_note = ""
         if self.tool == "move" and order in dict(MOVE_ORDERS) and order != self.order:
             self.order = order
             self.request(state)
 
-    def request(self, state):
-        self.note = self.unavailable(state, self.unit_id)
-        if self.note or self.tool == "select":
+    def refresh(self, state):
+        return self.request(state, refresh=True)
+
+    def request(self, state, *, refresh=False):
+        if refresh and not self._can_refresh(state):
+            return False
+        self.refresh_note = ""
+        distance = self.tool == "distance"
+        ids = (self.unit_id, self.target_id) if distance else (self.unit_id,)
+        reason = self.unavailable(state, self.unit_id, ignore_pin=refresh or distance)
+        if not reason and distance and self.target_id is not None:
+            reason = self.unavailable(state, self.target_id, ignore_pin=True)
+        ready = self.target_id is not None if distance else self.tool in ("los", "move") and self.facing is not None
+        reuse = not refresh and not distance and self._pinned_observation(state) is not None
+        if ready and not reason:
+            reference = state.source_ref if reuse else state.observation_ref
+            mode = self.order if self.tool == "move" else self.tool
+            receipt = self.match.geometry.query(mode, ids, reference, state.current.view_revision,
+                                                facing=self.facing, refresh=refresh)
+            if receipt.status != "rejected":
+                self.note = ""
+                return True
+            reason = receipt.reason
+        if refresh:
+            self.refresh_note = reason
+        else:
             self.match.geometry.clear()
-            return
-        if self.tool in ("los", "move") and self.facing is None:
-            self.match.geometry.clear()
-            return
-        if self.tool == "distance":
-            if self.target_id is None:
-                self.match.geometry.clear()
-                return
-            self.note = self.unavailable(state, self.target_id)
-            if self.note:
-                self.match.geometry.clear()
-                return
-        ids = [self.unit_id] + ([self.target_id] if self.tool == "distance" else [])
-        kwargs = {"facing": self.facing} if self.tool in ("los", "move") else {}
-        reference = state.observation_ref
-        if self._move_observation(state) is not None:
-            reference = state.source_ref
-        receipt = self.match.geometry.query(self.order if self.tool == "move" else self.tool,
-                                            ids, reference, state.current.view_revision, **kwargs)
-        self.note = receipt.reason if receipt.status == "rejected" else ""
+            self.note = reason
+            if self.facing is not None:
+                self._clear_facing()
+        return False
 
     def done(self):
+        self.refresh_note = ""
         self.tool, self.target_id, self.note = "select", None, ""
         self._clear_facing()
         self.match.geometry.clear()
@@ -580,6 +608,7 @@ class LiveSelection:
             self._pressed_token = None
 
     def set_facing(self, token, state):
+        self.refresh_note = ""
         self.release_facing_token(token)
         if state.stage != "playback" or self.tool not in ("los", "move") or self.unavailable(state, self.unit_id):
             return False
@@ -587,11 +616,10 @@ class LiveSelection:
         if entry is None or entry[0] != (state.source_ref.generation, self.unit_id, self._picker_epoch):
             return False
         self.facing = dict(entry[2])
-        self.request(state)
-        return True
+        return self.request(state)
 
     def _facing_arrows(self, state, obj):
-        pin = self._move_observation(state)
+        pin = self._pinned_observation(state)
         try:
             if pin is not None:
                 metric = np.asarray(pin["observer_corners_mm"], dtype=float)
@@ -709,6 +737,9 @@ class LiveSelection:
                     status="unavailable" if self.tool in ("los", "distance", "move") and self.note else "waiting",
                     metric="", reason=reason, warnings=[], observed="—", retained=False,
                     showDistance=False, labelX=0.5, labelY=0.5)
+        pin = self._pinned_observation(state)
+        if pin is not None:
+            view["observed"] = f"{pin['metadata']['timestamp_seconds']:.2f}s"
         if not current:
             return view
         view.update(status=result.get("status", "unavailable"), reason=result.get("reason", ""),
@@ -783,8 +814,8 @@ class LiveSelection:
         if self.unit_id is not None:
             obj = self.object_id(state, self.unit_id)
             unit = state.units.units.get(self.unit_id)
-            pin = self._move_observation(state)
-            observation = (pin["view_revision"] if pin is not None else
+            pin = self._pinned_observation(state)
+            observation = ((id(pin), pin["view_revision"]) if pin is not None else
                            (state.current.view_revision, state.current.geometry_revision, state.tracking.get(self.unit_id)))
             selection = (
                 self.unit_id, obj, unit, state.units.types[unit["type_id"]] if unit else None,
@@ -792,7 +823,7 @@ class LiveSelection:
                 observation, state.current.frame.shape[:2], self.viewport_size, self._picker_epoch, self.facing,
             )
         return (selection, self.target_id, self.anchor, self.card_anchor, self.tool, self.order, self.note,
-                query.epoch, id(query.result), id(query.result_request),
+                self.refresh_note, query.epoch, id(query.result), id(query.result_request),
                 query.result_request is not None and query.result_current(state))
 
     def data(self, state):
@@ -816,6 +847,7 @@ class LiveSelection:
         unavailable = self.unavailable(state, self.unit_id) if self.unit_id else "Select a unit on the board."
         side = catalog.get("list_id", "A") if unit else ""
         query = self.query_view(state)
+        can_refresh = self._can_refresh(state)
         if self.tool == "distance":
             caption = (f"Distance · {self.unit_id} → {self.target_id}" if self.target_id
                        else f"Distance · {self.unit_id} · Click a second unit · Esc cancels")
@@ -837,6 +869,8 @@ class LiveSelection:
             caption = f"{self.unit_id} selected · D distance · L LOS · V move · Esc clears"
         else:
             caption = "Click a unit on the board · D distance · L LOS · V move"
+        if can_refresh:
+            caption = f"@{query['observed']} · {caption}"
         return dict(selected=unit is not None, unitId=self.unit_id or "", targetId=self.target_id or "",
                     side=side, name=name, classification=classification, pointsText=points_text,
                     statusTags=status_tags, stats=stats, rulesSummary=rules_summary,
@@ -847,4 +881,4 @@ class LiveSelection:
                     centerX=center[0] if center else 0,
                     centerY=center[1] if center else 0, hasPosition=center is not None,
                     canQuery=unit is not None and not unavailable, queryBlock=unavailable,
-                    query=query, caption=caption)
+                    query=query, caption=caption, canRefresh=can_refresh, refreshNote=self.refresh_note)

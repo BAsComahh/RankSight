@@ -2,7 +2,7 @@
 
 2026-12-09 退役运行期 DVMNet 正面估计。注册 F 可保存及从归档恢复，开始播放后清除活动正面。版本 1 离线结果继续保留 `rules.facing_tracking_enabled` 和每个样本的 `fronts`。
 
-前端 `Trays` 开关仅控制托盘轮廓的显示可见性（与 `Masks` 相同）；后台托盘拟合与连续几何查询始终保持运行，不再暂停或使用一次性定帧快照。
+前端 `Trays` 开关仅控制托盘轮廓的显示可见性（与 `Masks` 相同）；后台拟合、视频与历史持续运行。按 2026-12-19 用户决定，Live 仅固定查询所用的规则场景和观测信息。
 
 `MatchApplication` 拥有一份 GameData、一个源时钟与一个串行模型 worker。构造时即加载模型；`tick(now=None)` 接纳结果、推进源并调度，不等待模型 Future。`snapshot()` 返回冻结元数据和共享只读图像／mask，当前源帧与已接纳观测各有 FrameRef。反复读取同一 revision 不复制图像、不写历史。
 
@@ -10,7 +10,7 @@
 
 `MatchSession.commands` 在每次命令入口根据现有注册锁、延后保存、追踪初始化、工具及提交状态推导权限。直接调用控制器和 Qt 遵循同一顺序。切换工具前先退出 Debug，或取消 B08、取消恢复草稿。由 Replay 进入推演时先捕获场景。已派发的恢复即使取消仍须等写回结束。到达片尾仍可使用最后观测。Replay 成功提交历史读取后才激活。独立离线查看器自行提供读取和查询上下文。
 
-会话维护唯一的 `tray_versions`。Live 批次在入队时保存对象版本与追踪快照。退场、恢复或可见性变化只淘汰涉及对象的旧结果，未变对象继续按原观测时间写历史。失效对象按当前人工状态记录，只有同帧同标定的更新行可以保留。全部过期的批次丢弃，仍有效但没有可用托盘的观测照常记录。临时失可见不清除固定核心的剩余有效期。T16 独立校验冻结证据。注册正面、地形和规则资料编辑刷新查询，保留托盘任务。
+会话维护唯一的 `tray_versions`。Live 批次在入队时保存对象版本与追踪快照。退场、恢复或可见性变化只淘汰涉及对象的旧结果，未变对象继续按原观测时间写历史。失效对象按当前人工状态记录，只有同帧同标定的更新行可以保留。全部过期的批次丢弃，仍有效但没有可用托盘的观测照常记录。临时失可见不清除固定核心的剩余有效期。T16 独立校验冻结证据。注册正面、地形和规则资料编辑使查询失效，保留托盘任务。
 
 `TaskRequest` 派发时复制帧和恢复预测，候选、标定令牌、自动搜索批次和决策锁保持对象身份。串行线程独立收集输出，`CompletedTask` 携带结果及消费标记，`peek()` 合入等待期间主线程对冻结掩膜版本的修正。恢复先等待同帧 Live 托盘接纳，再逐目标提交。普通 Live 和离线传播可启用供体记忆实验，B08 和恢复追帧沿用各自选项，三条路径都执行 CL06。续跑按原有字段恢复会话、托盘队列代次与尝试缓存。
 
@@ -38,7 +38,7 @@ finally:
 - 启动：`start(overlay=None)` 在一次保存后初始化 EdgeTAM，再启动源；`reset()` 与 `close()` 统一作废旧工作及处理历史，关闭幂等。
 - 标定：`detect_corners(FrameRef)` 异步分析原图，`take_detected_corners()` 读取当前流程的完成结果。自动分析不提交标定。初始提交使用 `confirm_table(corners, boundary, board_size_in=...)`。B08 使用 `begin_recalibration()`／`apply_recalibration(...)`／`cancel_recalibration()`，只读 status 不含初始化后端或草稿 GameData。
 - 恢复：`open(unit_id=None, *, manual=False)`（`manual=True` 打开指定原 ID 的手动矫正）、`point(source_point, positive, FrameRef)`、`manual_mask(source_corners, FrameRef)`、`clear_candidate()`／`cancel()`、`bind(unit_id, candidate_generation)`、`reject()`。`snapshot().recovery` 提供候选、阶段及代次；最终 mask 由应用同帧推进并验证（低于 `RECOVERY_OVERLAP_REJECT_RATIO` 的轻微贴边接触自动裁去，实质重叠则拒绝并保留候选草稿），调用方不能提交任意旧 mask。
-- 查询：`query(mode, unit_ids, observation_ref, view_revision)` 合并尚未启动的旧请求。result／result_request 是只读结果；`result_current(snapshot)` 检查叠加是否仍有效。源帧前进本身不伪造新观测。
+- 查询：`query(mode, unit_ids, reference, revision, *, facing=None, refresh=False)`。Live 新查询与显式刷新校验当前 `observation_ref`、`view_revision` 及所有选中单位的场景托盘，通过后才替换快照。相同单位与查询类型的 Move 或 LOS 可传 `source_ref` 复用快照，Distance 每次调用均重新取样。只读 `pinned_observation` 暴露观测时间、投影等信息，规则场景留在查询内部。`result_current(snapshot)` 校验查询轮次、代次及标定，Offline 另核对观测帧和几何版本，逐观测同步测距。
 - 资料：`update_unit_profile(unit_id, values, FrameRef)`、`set_front(unit_id, source_point, observation_ref)`、`add_terrain(source_vertices, values, FrameRef)`、`update_terrain(terrain_id, values, FrameRef)`、`delete_terrain(terrain_id, FrameRef)` 与 `undo_terrain()`（地形编辑与初始正面仅在注册锁定前允许）；表单与屏幕草稿留 frontend。
 - 回放：`open()`／`refresh()`／`select(index)`／`navigate(delta)`／`clear()`，通过只读 scene 与 steps 展示。步骤时刻取停稳起点，`scene["observation"]` 保留事件终点，`scene["display_observation"]` 对应实际展示的选图、观测时刻和整盘叠层。它不暂停 Live 源，也不进入模型队列。
 

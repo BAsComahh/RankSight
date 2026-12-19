@@ -559,6 +559,7 @@ class WhatIfSelection:
                     cardX=self.card_anchor[0], cardY=self.card_anchor[1], cardDragged=self.card_dragged,
                     centerX=float(center[0]), centerY=float(center[1]), hasPosition=bool(unit),
                     canQuery=bool(unit), queryBlock="", query=query, caption=caption,
+                    canRefresh=False, refreshNote="",
                     handleRadius=_clearance(self.renderer.polygons[self.unit_id])[1] if unit and self.tool == "select" else 0.,
                     menuLeft=bool(self.menu_left), canChangeFacing=self.tool == "move" and self.scene.front_edge is not None,
                     dragging=bool(self.dragging), cursor=self.cursor)

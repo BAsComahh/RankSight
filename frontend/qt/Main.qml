@@ -616,18 +616,6 @@ ApplicationWindow {
                     // Deep matte video/board stage (Live sidebars dock over right letterbox before shifting the board)
                     Rectangle {
                         id: stageBox
-                        Row {
-                            visible: modes.recovery
-                            enabled: false
-                            z: 3
-                            x: 8
-                            y: 1
-                            spacing: 5
-                            Repeater {
-                                model: modes.recovery ? Math.max(0, Math.floor((stageBox.width - 16) / 15)) : 0
-                                Rectangle { width: 10; height: 3; color: Theme.modeRecoveryDot }
-                            }
-                        }
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         color: Theme.bgStage

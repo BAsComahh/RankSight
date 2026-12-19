@@ -22,15 +22,17 @@ Rectangle {
     readonly property string detailText: slim ? currentDetails.text : ""
     readonly property bool hasDetails: slim && (viewData.query.warnings.length > 0
         || (viewData.query.reason && queryStatus !== "waiting") || detailText.indexOf("\n") >= 0)
+    readonly property string refreshWarning: viewData.refreshNote
+        ? "Refresh failed · @" + viewData.query.observed + " · " + viewData.refreshNote : ""
     readonly property string preview: {
-        if (!slim || !detailText) return ""
+        if (!slim || !detailText) return refreshWarning
         const lines = detailText.split("\n")
-        const time = "Observed " + viewData.query.observed
+        const heading = refreshWarning || "Observed " + viewData.query.observed
         if (lines.length <= 3 && lines.every(line => line.length <= 62))
-            return time + "\n" + detailText
+            return heading + "\n" + detailText
         const first = lines[0].length > 58 ? lines[0].slice(0, 57) + "…" : lines[0]
         const count = viewData.query.warnings.length
-        return [time + (count ? " · " + count + (count === 1 ? " warning" : " warnings") : ""),
+        return [heading + (count ? " · " + count + (count === 1 ? " warning" : " warnings") : ""),
                 first, hasDetails ? "Click Details for full list" : ""].filter(Boolean).join("\n")
     }
     onCurrentDetailsChanged: if (detailsOpen) detailsPopup.refresh(currentDetails)
@@ -80,11 +82,11 @@ Rectangle {
                 Text {
                     id: caption
                     objectName: "liveConsoleCaption"
-                    text: panel.viewData.caption
+                    text: panel.refreshWarning || panel.viewData.caption
                           + (panel.viewData.tool === "distance" && panel.viewData.query.reason ? " · " + panel.viewData.query.reason
                              : !panel.slim && panel.viewData.selected && !panel.viewData.canQuery
                                ? " · " + panel.viewData.queryBlock : "")
-                    color: (panel.viewData.selected && !panel.viewData.canQuery)
+                    color: panel.refreshWarning || (panel.viewData.selected && !panel.viewData.canQuery)
                            || (panel.viewData.tool === "los" && panel.queryStatus !== "ok" && panel.queryStatus !== "waiting")
                            ? Theme.canvasWarning : Theme.canvasGlassInkSecondary
                     font.family: Theme.fontBody
@@ -140,6 +142,18 @@ Rectangle {
                     active: panel.detailsOpen
                     visible: panel.hasDetails || active
                     onClicked: panel.detailsOpen ? detailsPopup.close() : detailsPopup.open()
+                }
+                ConsoleButton {
+                    canvasStyle: true
+                    objectName: "refreshQuery"
+                    leftPadding: panel.compact ? 8 : 12
+                    rightPadding: leftPadding
+                    text: "Refresh"
+                    implicitHeight: 28
+                    variant: "subtle"
+                    visible: Boolean(panel.viewData.canRefresh)
+                    tooltipText: "Update to the latest live observation"
+                    onClicked: ui.refreshQuery()
                 }
                 ConsoleButton {
                     canvasStyle: true
