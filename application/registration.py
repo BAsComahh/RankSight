@@ -119,10 +119,8 @@ class Registration:
         self._replace_roster(roster)
         self._session.mark_changed()
         count = sum(row.get("list_id") == list_id for row in roster.types.values())
-        note = f"Imported list {list_id}: {count} types."
+        note = f"Imported list {list_id}: {count} units."
         if path.suffix.lower() == ".pdf":
-            unit_count = payload["summary"]["units"]
-            note = f"Imported list {list_id}: {unit_count} selections across {count} types."
             sized = sum("dimension" in row for row in payload["unit_types"])
             note += f" Tray sizes filled: {sized}/{count}; check unit-specific base sizes."
             if sized < count:
@@ -144,15 +142,32 @@ class Registration:
             raise ValueError("Load a type catalog and select a type first")
         if object_id not in self.known_ids():
             raise ValueError("Click a target before binding its unit")
-        previous = self._data.units.bindings.get(object_id)
-        unit_id = self._data.units.bind(object_id, type_id, source_entry_id=source_entry_id)
+        roster = self._data.units
+        previous = roster.bindings.get(object_id)
+        displaced = []
+        if type_id in roster.types and roster.types[type_id].get("list_id") is not None:
+            displaced = sorted(
+                obj for obj, uid in roster.bindings.items()
+                if obj != object_id and (uid == type_id or roster.units[uid]["type_id"] == type_id)
+            )
+        unit_id = roster.bind(object_id, type_id, source_entry_id=source_entry_id)
         changed = object_id in self.unconfirmed
         self.unconfirmed.discard(object_id)
+        if displaced:
+            for old_obj in displaced:
+                self.unconfirmed.discard(old_obj)
+                self._data.rules.fronts.pop(old_obj, None)
+            self._session.configure_trays(tuple(displaced), refit=False)
         if unit_id != previous or changed or object_id not in (self._data.current.prediction or {}).get("trays", {}):
             self._data.rules.fronts.pop(object_id, None)
             self._session.configure_trays((object_id,))
         self._session.mark_changed()
-        self._session.publish_note(f"Mask {object_id} -> {unit_id}. Click another type to rebind; N adds another mask.")
+        if displaced:
+            moved = ", ".join(f"Mask {obj}" for obj in displaced)
+            note = f"Mask {object_id} -> {unit_id} (moved from {moved}; {moved} is now unassigned)."
+        else:
+            note = f"Mask {object_id} -> {unit_id}. Click another type to rebind; N adds another mask."
+        self._session.publish_note(note)
         return CommandReceipt("accepted")
 
     @command
@@ -362,6 +377,14 @@ class Registration:
         if unbound:
             raise ValueError(f"Unassigned masks: {', '.join(f'Mask {obj}' for obj in unbound)}"
                              " — assign a type to each before starting.")
+        roster = self._data.units
+        assigned = set()
+        for uid in roster.bindings.values():
+            type_id = roster.units[uid]["type_id"]
+            if roster.types[type_id].get("list_id"):
+                if uid != type_id or type_id in assigned:
+                    raise ValueError(f"List unit {type_id} must be assigned once under its own ID. Check its mask.")
+                assigned.add(type_id)
         references = self.extract_references()
         if not any(ref["box"] is not None for ref in references):
             raise ValueError("Registration requires at least one non-empty unit mask.")
@@ -405,13 +428,16 @@ class Registration:
             self._session.cancel_terrain_registration()
             self._session.publish_note("Pending registration action cancelled. Registration is editable.")
 
-    def _clear_drafts(self):
+    def _clear_drafts(self, replacement_roster=None):
         self.discard_pending_prompts()
         self.unconfirmed.clear()
         self._sam_masks.clear()
         self._manual_masks.clear()
         self._manual_edits.clear()
-        self._data.units.reset_bindings()
+        if replacement_roster is None:
+            self._data.units.reset_bindings()
+        else:
+            self._data.units = replacement_roster
         self.clicks.clear()
 
     def take_pending_request(self):

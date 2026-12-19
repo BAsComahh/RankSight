@@ -119,12 +119,13 @@ class Calibration:
     @command
     def begin_recalibration(self):
         self._session.commands.require("recalibrate")
-        raw = self._session.source.frame
+        raw = freeze(self._session.source.frame)
         self._session.automatic_recovery.invalidate("Recalibration invalidated the recovery candidate")
         self._context = {"frame_index": self._session.source.frame_index,
                         "token": object(), "draft": None, "pending": None, "error": None}
         self._session.publish_note("Live recalibration. Select the table corners. Esc cancels.")
-        return CommandReceipt("accepted", request_id=id(self._context["token"]), value=freeze(raw))
+        self._session.geometry.clear()
+        return CommandReceipt("accepted", request_id=id(self._context["token"]), value=raw)
 
     @command
     def cancel_recalibration(self):

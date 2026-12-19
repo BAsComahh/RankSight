@@ -39,7 +39,7 @@ def resolve_facing_edge(corners, facing, source_to_plane):
     return min(range(4), key=lambda i: abs((headings[i] - angle + 180) % 360 - 180))
 
 
-def _query(scene, mode, unit_ids, *, front_edge=None, cancel=None, move_parameters=()):
+def run_rule_query(scene, mode, unit_ids, *, front_edge=None, cancel=None, move_parameters=()):
     from components.game_rules import line_of_sight, line_of_sight_many, measure_distance, reachable_poses
 
     if cancel is not None and cancel.is_set():
@@ -55,11 +55,11 @@ def _query(scene, mode, unit_ids, *, front_edge=None, cancel=None, move_paramete
                            compact=True, **dict(move_parameters))
 
 
-def _worker(*args, **kwargs):
-    return freeze(_query(*args, **kwargs))
+def frozen_rule_query(*args, **kwargs):
+    return freeze(run_rule_query(*args, **kwargs))
 
 
-def _unavailable(scene, mode, ids, reason):
+def unavailable_result(scene, mode, ids, reason):
     warnings = list(dict.fromkeys(scene.get("warnings", ())))
     units = scene.get("units", ())
     if mode == "distance":
@@ -86,6 +86,7 @@ class GeometryQueries:
         self._authorize = authorize
         self._session = session
         self._parameters = None
+        self._pinned_move = None
         self.result = self._request = self._future = self._last_key = None
         self.result_request = None
         self._scope = self._cache = self._pending = None
@@ -93,7 +94,14 @@ class GeometryQueries:
         self._cancel_event = Event()
         self.epoch = 0
 
+    @property
+    def pinned_move(self):
+        """Read-only Move observation. The detached rule scene stays private."""
+        return self._pinned_move["observation"] if self._pinned_move is not None else None
+
     def invalidate(self):
+        if self._pinned_move is not None:
+            self._parameters = self._pinned_move = None
         self._cancel_event.set()
         self.epoch += 1
         self._last_key = self.result = None
@@ -102,13 +110,42 @@ class GeometryQueries:
 
     def result_current(self, view):
         request = self.result_request
+        if (request is None or request["epoch"] != self.epoch or
+                request["generation"] != self._session.generation or
+                request["metadata"].get("calibration_version") != view.board.calibration_version):
+            return False
+        if request.get("pinned"):
+            return True
         metadata = (view.current.prediction or {}).get("geometry_metadata", view.current.prediction_metadata)
-        return (request is not None and request["epoch"] == self.epoch and
-                request["generation"] == self._session.generation and
-                request["metadata"].get("calibration_version") == view.board.calibration_version and
-                metadata is not None and
-                request["view_revision"] == view.current.geometry_revision and
+        return (metadata is not None and request["view_revision"] == view.current.geometry_revision and
                 request["metadata"]["frame_index"] == metadata["frame_index"])
+
+    def _scene(self, view, metadata):
+        return view.rules.scene(view.units, view.current.prediction, view.board.image_to_plane,
+                                view.board.board_size_mm, metadata,
+                                source_to_plane=view.board.source_to_plane, tracking=view.tracking,
+                                allow_retained=not getattr(self._session, "offline", False),
+                                calibration_version=view.board.calibration_version)
+
+    @staticmethod
+    def _observer_corners(scene, uid):
+        for unit in scene["units"]:
+            if unit["unit_id"] == uid:
+                return unit["corners_mm"]
+        raise ValueError(f"No accepted tray geometry is available for {uid}.")
+
+    def _capture_move(self, view, scope, uid):
+        metadata = (view.current.prediction or {}).get("geometry_metadata", view.current.prediction_metadata)
+        if metadata is None or metadata.get("calibration_version") != scope[1]:
+            raise ValueError("Move requires a current calibrated observation.")
+        # Rule validation expects mutable JSON lists. Detach them once, without copying video or masks.
+        scene = deepcopy(self._scene(view, metadata))
+        observation = freeze(dict(scope=scope, unit_id=uid, metadata=metadata,
+                                  view_revision=view.current.geometry_revision,
+                                  image_to_plane=view.board.image_to_plane,
+                                  source_to_plane=view.board.source_to_plane,
+                                  observer_corners_mm=self._observer_corners(scene, uid)))
+        return {"scene": scene, "observation": observation}
 
     def query(self, mode, unit_ids, reference, revision, *, facing=None):
         session, data = self._session, self._session.data
@@ -122,19 +159,6 @@ class GeometryQueries:
                 self._authorize()
             except ValueError as error:
                 return CommandReceipt("rejected", str(error))
-        metadata = data.current.prediction_metadata
-        if (metadata is None or not isinstance(reference, FrameRef)
-                or type(revision) is not int or revision != data.current.view_revision
-                or type(reference.generation) is not int or reference.generation != session.generation
-                or type(reference.calibration_version) is not int
-                or reference.calibration_version != data.board.calibration_version
-                or reference.calibration_version != metadata.get("calibration_version", 0)
-                or type(reference.frame_index) is not int or reference.frame_index != metadata["frame_index"]
-                or isinstance(reference.timestamp_seconds, bool) or not isinstance(reference.timestamp_seconds, Real)
-                or reference.timestamp_seconds != metadata["timestamp_seconds"]
-                or not isinstance(reference.source_size, tuple) or not all(type(n) is int for n in reference.source_size)
-                or reference.source_size != tuple(data.board.source_size)):
-            return CommandReceipt("rejected", "Query requires the current accepted observation.")
         if not isinstance(mode, str) or mode not in ("distance", "los", *ORDERS):
             return CommandReceipt("rejected", "Unknown geometry query or movement order.")
         if getattr(session, "offline", False) and mode != "distance":
@@ -147,6 +171,23 @@ class GeometryQueries:
             return CommandReceipt("rejected", "Move requires one unit.")
         if any(uid not in data.units.units for uid in unit_ids):
             return CommandReceipt("rejected", "A selected unit is no longer registered.")
+        scope = session.generation, data.board.calibration_version
+        pin = self.pinned_move
+        reuse = mode in ORDERS and pin is not None and pin["scope"] == scope and pin["unit_id"] == unit_ids[0]
+        if (not isinstance(reference, FrameRef)
+                or type(reference.generation) is not int or reference.generation != session.generation
+                or type(reference.calibration_version) is not int
+                or reference.calibration_version != data.board.calibration_version
+                or not isinstance(reference.source_size, tuple) or not all(type(n) is int for n in reference.source_size)
+                or reference.source_size != tuple(data.board.source_size)):
+            return CommandReceipt("rejected", "Query requires the current accepted observation.")
+        metadata = data.current.prediction_metadata
+        if not reuse and (metadata is None or type(revision) is not int or revision != data.current.view_revision
+                          or reference.calibration_version != metadata.get("calibration_version", 0)
+                          or type(reference.frame_index) is not int or reference.frame_index != metadata["frame_index"]
+                          or isinstance(reference.timestamp_seconds, bool) or not isinstance(reference.timestamp_seconds, Real)
+                          or reference.timestamp_seconds != metadata["timestamp_seconds"]):
+            return CommandReceipt("rejected", "Query requires the current accepted observation.")
         los_many = mode == "los" and len(unit_ids) == 1
         if los_many or mode in ORDERS:
             try:
@@ -158,7 +199,8 @@ class GeometryQueries:
                     ray = tuple(tuple(_finite_real(v) for v in _pair(point)) for point in _pair(ray))
                     if ray[0] == ray[1]:
                         raise ValueError
-                if angle is None and (ray is None or data.board.source_to_plane is None):
+                projection = pin["source_to_plane"] if reuse else data.board.source_to_plane
+                if angle is None and (ray is None or projection is None):
                     raise ValueError
             except (AttributeError, TypeError, ValueError, OverflowError):
                 return CommandReceipt("rejected", "Choose one of the four facing arrows.")
@@ -169,8 +211,15 @@ class GeometryQueries:
                 return CommandReceipt("rejected", f"{mode}: click {needed} unit{'s' if needed > 1 else ''}.")
             if facing is not None:
                 return CommandReceipt("rejected", "This query does not take a temporary facing.")
-        self._scope = session.generation, data.board.calibration_version
+        pinned = self._pinned_move if reuse else None
+        self._scope = scope
         self.invalidate()
+        if mode in ORDERS:
+            try:
+                self._pinned_move = pinned or self._capture_move(data, scope, unit_ids[0])
+            except ValueError as error:
+                self._parameters = None
+                return CommandReceipt("rejected", str(error))
         self._parameters = mode, tuple(unit_ids), facing
         return CommandReceipt("pending", request_id=self.epoch)
 
@@ -199,7 +248,7 @@ class GeometryQueries:
                 try:
                     result = future.result()
                 except Exception as error:
-                    result = _unavailable(submitted_scene, *scene_key[:2], error)
+                    result = unavailable_result(submitted_scene, *scene_key[:2], error)
                 else:
                     if result is not None:
                         self._cache = scene_key, result
@@ -207,51 +256,55 @@ class GeometryQueries:
                     self.result = result
                     self.result_request = freeze(request)
                     changed = True
-        prediction = view.current.prediction
-        metadata = (prediction or {}).get("geometry_metadata", view.current.prediction_metadata)
-        if (prediction is None or metadata is None) and self.result is not None:
-            self.invalidate()
-            changed = True
-        if self._parameters is None or prediction is None or metadata is None:
+        if self._parameters is None:
             return changed
         mode, ids, facing = self._parameters
-        key = (self._parameters, view.current.geometry_revision, metadata["frame_index"], scope,
-               self.epoch, signature)
+        pin = self.pinned_move
+        if pin is not None:
+            metadata, revision = pin["metadata"], pin["view_revision"]
+        else:
+            prediction = view.current.prediction
+            metadata = (prediction or {}).get("geometry_metadata", view.current.prediction_metadata)
+            if prediction is None or metadata is None:
+                if self.result is not None:
+                    self.invalidate()
+                    return True
+                return changed
+            revision = view.current.geometry_revision
+        key = (self._parameters, revision, metadata["frame_index"], scope, self.epoch, signature)
         if self._future is not None or key == self._last_key:
             return changed
         self._last_key = key
         front_edge = None
         scene = {}
         try:
-            scene = view.rules.scene(view.units, prediction, view.board.image_to_plane,
-                                      view.board.board_size_mm, metadata,
-                                      source_to_plane=view.board.source_to_plane, tracking=view.tracking,
-                                      allow_retained=not getattr(session, "offline", False),
-                                      calibration_version=view.board.calibration_version)
-            if facing is not None:
-                observer = next((unit for unit in scene["units"] if unit["unit_id"] == ids[0]), None)
-                if observer is None:
-                    raise ValueError(f"No accepted tray geometry is available for {ids[0]}.")
-                front_edge = resolve_facing_edge(observer["corners_mm"], facing, view.board.source_to_plane)
+            if pin is not None:
+                scene = self._pinned_move["scene"]
+                front_edge = resolve_facing_edge(pin["observer_corners_mm"], facing, pin["source_to_plane"])
+            else:
+                scene = self._scene(view, metadata)
+                if facing is not None:
+                    corners = self._observer_corners(scene, ids[0])
+                    front_edge = resolve_facing_edge(corners, facing, view.board.source_to_plane)
         except ValueError as error:
-            self.result = _unavailable(scene, mode, ids, error)
+            self.result = unavailable_result(scene, mode, ids, error)
             self.result_request = None
             return True
         self._request = {"epoch": self.epoch, "generation": session.generation,
-                        "view_revision": view.current.geometry_revision,
-                        "metadata": deepcopy(metadata),
-                        "image_to_plane": view.board.image_to_plane.copy()}
+                         "view_revision": revision, "pinned": pin is not None,
+                         "metadata": metadata if pin is not None else deepcopy(metadata),
+                         "image_to_plane": pin["image_to_plane"] if pin is not None else view.board.image_to_plane.copy()}
         if getattr(session, "offline", False):
             available = {unit["unit_id"] for unit in scene["units"]}
             missing = [uid for uid in ids if uid in view.units.units and uid not in available]
             if missing:
                 reason = f"Cannot measure distance in this frame. No valid tray for {', '.join(missing)}."
-                self.result = _unavailable(scene, mode, ids, reason)
+                self.result = unavailable_result(scene, mode, ids, reason)
             else:
                 try:
-                    self.result = freeze(_query(scene, mode, ids))
+                    self.result = freeze(run_rule_query(scene, mode, ids))
                 except Exception as error:
-                    self.result = _unavailable(scene, mode, ids, error)
+                    self.result = unavailable_result(scene, mode, ids, error)
             self.result_request = freeze(self._request)
             return True
         scene_key = mode, ids, front_edge, _scene_key(scene), signature
@@ -261,8 +314,8 @@ class GeometryQueries:
             return True
         self._cancel_event = Event()
         self._pending = scene_key, scene
-        self._future = self._executor.submit(_worker, scene, mode, ids, front_edge=front_edge,
-                                             cancel=self._cancel_event, move_parameters=move_parameters)
+        self._future = self._executor.submit(frozen_rule_query, scene, mode, ids, front_edge=front_edge,
+                                            cancel=self._cancel_event, move_parameters=move_parameters)
         return True
 
     def clear(self):
@@ -270,5 +323,5 @@ class GeometryQueries:
         self.invalidate()
 
     def close(self):
-        self._cancel_event.set()
+        self.clear()
         self._executor.shutdown(wait=False, cancel_futures=True)

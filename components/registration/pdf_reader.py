@@ -1,9 +1,7 @@
 """Read text-based Mantic Companion army lists into registration type catalogs."""
 
-from copy import deepcopy
 import hashlib
 from io import BytesIO
-import json
 from pathlib import Path
 import re
 
@@ -281,7 +279,7 @@ def _type_id(index):
 
 
 def read_unit_list_pdfs(paths, *, sides=None):
-    """Return a type catalog for one or more PDFs; instances stay registration-generated.
+    """Return one catalog record per selection in source, page and line order.
 
     ``sides`` optionally supplies one explicit side label per PDF. Standard
     footprints use the pinned KoW v4 matrix; unresolved sizes stay omitted.
@@ -292,30 +290,25 @@ def read_unit_list_pdfs(paths, *, sides=None):
     sides = [None] * len(paths) if sides is None else list(sides)
     if len(sides) != len(paths) or any(side is not None and (not isinstance(side, str) or not side.strip()) for side in sides):
         raise ValueError("Supply one non-empty side label per PDF, or leave sides unspecified.")
-    sources, groups = [], {}
+    sources, records = [], []
     for source_index, (path, side) in enumerate(zip(paths, sides)):
         entries, source = _read_pdf(path, side.strip() if side is not None else None)
         sources.append(source)
         for entry in entries:
             original = entry.pop("source")
-            fingerprint = (source_index, json.dumps(entry, sort_keys=True, ensure_ascii=False))
-            if fingerprint not in groups:
-                groups[fingerprint] = {"type_id": _type_id(len(groups)), **deepcopy(entry),
-                                       "listed_count": 0, "source_entries": []}
-            record = groups[fingerprint]
-            record["listed_count"] += 1
-            record["source_entries"].append({"source_index": source_index, **original})
+            records.append({"type_id": _type_id(len(records)), **entry, "listed_count": 1,
+                            "source_entries": [{"source_index": source_index, **original}]})
     warnings = ["Tray dimensions use explicit PDF base notes or the KoW v4 FAQ v0.1 matrix; review unit-specific exceptions before registration.",
-                "Listed counts are reference metadata; registration still generates instance IDs without enforcing counts.",
+                "Each army-list entry maps to one unit ID during registration.",
                 "Parsed special rules and purchased options are retained; this does not establish rule-engine support."]
-    for record in groups.values():
+    for record in records:
         if "dimension" not in record:
             warnings.append(f"Type {record['type_id']} ({record['unit_name']}): {record['dimension_inference']['reason']}")
         if record["unparsed_details"]:
             warnings.append(f"Type {record['type_id']} contains unparsed detail lines; review unparsed_details and source_entries.")
     result = {"format": "mantic-companion-pdf-catalog-v1", "sources": sources,
-              "unit_types": list(groups.values()), "warnings": warnings,
-              "summary": {"unit_types": len(groups), **{key: sum(source["totals"][key] for source in sources) for key in _TOTALS}}}
+              "unit_types": records, "warnings": warnings,
+              "summary": {"unit_types": len(records), **{key: sum(source["totals"][key] for source in sources) for key in _TOTALS}}}
     UnitRoster(result)
     return result
 

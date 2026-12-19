@@ -7,8 +7,9 @@ from components.replay import capture_replay_inputs, read_replay_index, read_rep
 
 
 class Replay:
-    def __init__(self, session, *, capture=None, authorize=None):
+    def __init__(self, session, *, capture=None, authorize=None, on_open=None):
         self._authorize = authorize
+        self._on_open = on_open
         self._session = session
         self._capture = capture
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="replay")
@@ -79,6 +80,8 @@ class Replay:
         self.clear()
         self._index_future = future
         self._boundary_identity = self._identity()
+        if self._on_open is not None:
+            self._on_open()
         self.active = True
         return CommandReceipt("pending", request_id=self.epoch)
 

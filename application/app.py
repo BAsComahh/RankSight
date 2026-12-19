@@ -9,7 +9,6 @@ from .config import DEFAULT_BOARD_SIZE_IN, DEFAULT_OUTPUT_DIR, DEFAULT_UNITS
 from .session import MatchSession
 from .registration_archive import archive_root, validate_archive_outputs
 from .task_worker import default_timing_dir
-from .geometry import GeometryQueries
 from .scene_editing import SceneEditing
 from .debug_capture import save_debug_capture
 from .contracts import (command, CommandReceipt, FrameRef, MatchSnapshot, BoardSnapshot, CurrentSnapshot,
@@ -30,9 +29,12 @@ class MatchApplication:
             validate_archive_outputs(archive_root(registration_archive), options["output_dir"], options.get("timing_dir"))
         data = GameData()
         data.board.board_size_mm = tuple(value * 25.4 for value in DEFAULT_BOARD_SIZE_IN)
-        data.units = UnitRoster.load(units if units is not None else DEFAULT_UNITS)
         if units is None or Path(units).resolve() == DEFAULT_UNITS:
-            data.units = data.units.with_list("A", data.units.payload, source=str(DEFAULT_UNITS))
+            loaded = UnitRoster.load(DEFAULT_UNITS)
+            data.units = loaded.with_list("A", loaded.payload, source=loaded.source)
+        else:
+            loaded = UnitRoster.load(units)
+            data.units = UnitRoster.from_cli_catalog(loaded.payload, source=loaded.source)
         self._pixels = PixelCache()
         self._session = MatchSession(video, data, sample=self._sample_raw, **options)
         self.run_spec = self._session.run_spec
@@ -40,7 +42,8 @@ class MatchApplication:
         self.calibration = self._session.calibration
         self.recovery = self._session.recovery
         self.replay = self._session.replay
-        self.geometry = GeometryQueries(self._session, authorize=lambda: self._session.commands.require("geometry"))
+        self.what_if = self._session.what_if
+        self.geometry = self._session.geometry
         self.scene_editing = SceneEditing(self._session, self.geometry)
         self._snapshot = self._snapshot_key = None
         self._snapshot_catalog_owner = self._snapshot_catalog = None
@@ -56,8 +59,9 @@ class MatchApplication:
             return
         self._session.advance(now)
         replay_changed = self.replay.poll()
+        what_if_changed = self.what_if.poll()
         geometry_changed = self.geometry.tick()
-        if replay_changed or geometry_changed:
+        if replay_changed or geometry_changed or what_if_changed:
             self._snapshot_key = None
 
     def frame_ref(self, metadata=None):
@@ -116,8 +120,10 @@ class MatchApplication:
         can_use_sam = session.terrain_prompt.can_use_sam
         pixels = self._pixels
         pixel_revision = pixels.update(self._pixel_scope(), session.source.frame, data.current, terrain.mask)
+        what_if = self.what_if.snapshot()
         key = (data.current.view_revision, pixel_revision, session.closed, session.generation,
                session.source.frame_index, stage, self.replay.active,
+               what_if.session_id, what_if.scene_revision, what_if.query_revision,
                session.playing, session.pending_play, session.startup_ready, session.model_failed,
                reference_folder, tray_status, worker.tracker_initialized,
                session.load_progress, session.note, session.history_warning,
@@ -138,8 +144,9 @@ class MatchApplication:
             self._snapshot_catalog_owner = roster
         units = RosterSnapshot.from_roster(roster, catalog=self._snapshot_catalog)
         tracking = freeze({uid: freeze_fields(state, TrackingSnapshot) for uid, state in data.tracking.items()})
+        mode = "what_if" if what_if.active else "replay" if self.replay.active else "live"
         self._snapshot = MatchSnapshot(
-            self._revision, stage, "replay" if self.replay.active else "live", self.frame_ref(), freeze(session.source.frame, pixels),
+            self._revision, stage, mode, self.frame_ref(), freeze(session.source.frame, pixels),
             self.frame_ref(data.current.prediction_metadata) if data.current.prediction_metadata is not None else None,
             board, current, units, RulesSnapshot(freeze(data.rules.fronts), freeze(data.rules.terrain), data.rules.track_facing), tracking,
             reference_folder, session.playing, session.pending_play, reference_folder is not None,
@@ -149,7 +156,7 @@ class MatchApplication:
             recovery.snapshot(),
             registration_unconfirmed=freeze(sorted(self.registration.unconfirmed & data.units.bindings.keys())),
             terrain_prompt=replace(terrain, mask=freeze(terrain.mask, pixels), can_use_sam=can_use_sam),
-            registration_finishing=session.registration_finishing, closed=session.closed)
+            registration_finishing=session.registration_finishing, closed=session.closed, what_if=what_if)
         self._snapshot_key = key
         return self._snapshot
 
@@ -179,11 +186,12 @@ class MatchApplication:
     @command
     def reset(self):
         self._session.commands.require("reset")
+        replacement_roster = self._session.data.units.normalized_for_registration()
         self.replay.clear()
         self.geometry.clear()
         self.calibration.cancel_recalibration()
         self._session.reset()
-        self.registration._clear_drafts()
+        self.registration._clear_drafts(replacement_roster)
         self._session.configure_trays()
         self._session.schedule()
 
@@ -191,7 +199,6 @@ class MatchApplication:
     def close(self):
         if self._session.closed:
             return self._session.close()
-        self.geometry.close()
         self.calibration.cancel_recalibration()
         self.calibration.close()
         self._session.close()

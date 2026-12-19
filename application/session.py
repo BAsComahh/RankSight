@@ -15,6 +15,8 @@ from .calibration import Calibration
 from .recovery import Recovery
 from .registration import Registration
 from .replay import Replay
+from .geometry import GeometryQueries
+from .what_if import WhatIf
 from .terrain_prompt import TerrainPrompt
 from .contracts import CommandReceipt
 from .diagnostics import open_fault_log, close_fault_log, write_runtime_diagnostics
@@ -42,7 +44,8 @@ class CommandState:
             return
         if self.phase == "finishing" and action not in ("finish", "start", "cancel_finish"):
             raise ValueError("Registration is finishing. Cancel the pending action to resume editing.")
-        if self.failed and action not in ("debug", "debug_action", "replay", "cancel_finish"):
+        if self.failed and action not in ("debug", "debug_action", "replay", "cancel_finish",
+                                          "what_if_edit", "what_if_close"):
             raise ValueError("Resolve the tracking error with Reset before continuing.")
         if action in ("start", "finish", "cancel_finish"):
             if self.phase not in ("registration", "finishing", "locked"):
@@ -64,7 +67,9 @@ class CommandState:
         # EOF still has a current observation. A cancelled write may still be committing.
         tools = {
             "debug": ("live",), "debug_action": ("debug",),
-            "replay": ("live", "replay"), "geometry": ("live",), "profile": ("live",),
+            "replay": ("live", "replay", "what_if"), "geometry": ("live",), "profile": ("live",),
+            "what_if_open": ("live", "replay"),
+            "what_if_edit": ("what_if",), "what_if_close": ("what_if",),
             "recalibrate": ("live",), "calibration_edit": ("calibration",),
             "recover": ("live", "recovery"), "recovery_edit": ("recovery",),
             # Remove can retire a target even during a write, under decision_lock.
@@ -176,7 +181,10 @@ class MatchSession:
         self.deferred_registration = None
         self.calibration = Calibration(self, sample)
         self.recovery = Recovery(self, sample)
-        self.replay = Replay(self, authorize=lambda: self.commands.require("replay"))
+        self.geometry = GeometryQueries(self, authorize=lambda: self.commands.require("geometry"))
+        self.what_if = WhatIf(self)
+        self.replay = Replay(self, authorize=lambda: self.commands.require("replay"),
+                             on_open=self.what_if.clear)
         self._debug_was_playing = None
         self.next_inference_time = 0.0
         self.last_submitted_frame = -1
@@ -199,7 +207,8 @@ class MatchSession:
                  "starting" if self.pending_play else "playback" if self.playback_started else
                  "locked" if self.registration_locked else "registration")
         tool = ("committing" if self.recovery.committing else "debug" if self.debug_paused else
-                "replay" if self.replay.active else "calibration" if self.calibration.active else
+                "what_if" if self.what_if.active else "replay" if self.replay.active else
+                "calibration" if self.calibration.active else
                 "recovery" if self.recovery.active else "live")
         return CommandState(phase, tool, self.model_failed, self.worker.tracker_initialized,
                             self.startup_ready, self.source.frame_index >= self.end_index)
@@ -1081,6 +1090,7 @@ class MatchSession:
         self.playing = False
 
     def reset(self):
+        self.what_if._discard()
         self._reset_session_state("Registration reset")
         self.data.finish_motion("reset", self.source.metadata())
         if self.data.history_store is not None:
@@ -1107,6 +1117,8 @@ class MatchSession:
         if self.closed:
             self.automatic_recovery.sync_manifests()
             return
+        self.what_if.close()
+        self.geometry.close()
         self.replay.close()
         self.closed = True
         self._debug_was_playing = None

@@ -1,5 +1,5 @@
 """Published match data: detached metadata, shared read-only image storage."""
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from functools import wraps
 from types import MappingProxyType
 from collections.abc import Mapping
@@ -187,6 +187,36 @@ class TerrainPromptSnapshot:
 
 
 @dataclass(frozen=True)
+class WhatIfSnapshot:
+    """Detached millimetre scene. Units include removed and unpositioned rows."""
+    active: bool = False
+    session_id: int = 0
+    scene_revision: int = 0
+    source_mode: str | None = None
+    step_index: int | None = None
+    timestamp_seconds: float | None = None
+    background: np.ndarray | None = None
+    background_to_plane: np.ndarray | None = None
+    board_size_mm: tuple = ()
+    units: Mapping = field(default_factory=lambda: MappingProxyType({}))
+    terrain: tuple = ()
+    geometry_complete: bool = False
+    warnings: tuple = ()
+    ghosts: tuple = ()
+    overlapping_unit_ids: frozenset = frozenset()
+    can_undo: bool = False
+    dirty: bool = False
+    query_epoch: int = 0
+    query_revision: int = 0
+    query_mode: str | None = None  # distance, los, or the movement order
+    query_unit_ids: tuple = ()
+    front_edge: int | None = None
+    busy: bool = False
+    result: Mapping | None = None
+    error: str = ""
+
+
+@dataclass(frozen=True)
 class MatchSnapshot:
     revision: int
     stage: str
@@ -218,6 +248,7 @@ class MatchSnapshot:
     terrain_prompt: TerrainPromptSnapshot = TerrainPromptSnapshot()
     registration_finishing: bool = False
     closed: bool = False
+    what_if: WhatIfSnapshot = WhatIfSnapshot()
 
     @property
     def registration_editable(self):
